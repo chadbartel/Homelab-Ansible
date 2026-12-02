@@ -1,0 +1,12 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+[Unit]
+Description=Weekly Homelab Docker image and build cache prune (older than {{ docker_prune_until | default('168h') }})
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker image prune -af --filter until={{ docker_prune_until | default('168h') }}
+ExecStart=/usr/bin/docker builder prune -af --filter until={{ docker_prune_until | default('168h') }}
+StandardOutput=journal
+StandardError=journal

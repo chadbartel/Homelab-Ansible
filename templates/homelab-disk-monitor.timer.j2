@@ -1,0 +1,11 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+[Unit]
+Description=Run Homelab disk threshold monitor daily
+
+[Timer]
+OnCalendar={{ disk_monitor_on_calendar | default('*-*-* 06:00:00') }}
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

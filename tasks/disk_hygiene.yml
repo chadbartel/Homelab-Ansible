@@ -1,0 +1,135 @@
+---
+# Automated disk hygiene for monolith:
+# 1. Configures default Docker json-file log rotation (10m x 3) in /etc/docker/daemon.json
+#    while preserving the existing NVIDIA container runtime configuration (never bounces
+#    live Docker unprompted so Pi-hole/NPM are never interrupted on routine runs).
+# 2. Caps systemd-journald disk usage via /etc/systemd/journald.conf.d/10-size.conf (500M).
+# 3. Installs & enables weekly Docker image/build-cache prune timer (homelab-docker-prune.timer).
+# 4. Installs & enables daily filesystem threshold monitor timer (homelab-disk-monitor.timer).
+
+- name: Ensure /etc/docker directory exists
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check whether dockerd binary is installed for daemon.json validation
+  ansible.builtin.stat:
+    path: /usr/bin/dockerd
+  register: dockerd_bin_stat
+  check_mode: false
+
+- name: Configure Docker daemon.json with json-file log rotation and NVIDIA runtime
+  ansible.builtin.template:
+    src: templates/docker-daemon.json.j2
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+    validate: >-
+      {{ '/usr/bin/dockerd --validate --config-file=%s'
+         if (dockerd_bin_stat.stat.exists | default(false))
+         else 'python3 -m json.tool %s' }}
+  register: docker_daemon_json_config
+
+- name: Ensure /etc/systemd/journald.conf.d drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Cap systemd-journald disk usage to {{ journald_system_max_use | default('500M') }}
+  ansible.builtin.template:
+    src: templates/journald-size.conf.j2
+    dest: /etc/systemd/journald.conf.d/10-size.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart systemd-journald
+
+- name: Install weekly Docker prune systemd service unit
+  ansible.builtin.template:
+    src: templates/homelab-docker-prune.service.j2
+    dest: /etc/systemd/system/homelab-docker-prune.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_prune_service_unit
+
+- name: Install weekly Docker prune systemd timer unit
+  ansible.builtin.template:
+    src: templates/homelab-docker-prune.timer.j2
+    dest: /etc/systemd/system/homelab-docker-prune.timer
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_prune_timer_unit
+
+- name: Install daily disk threshold monitor script
+  ansible.builtin.template:
+    src: templates/homelab-disk-monitor.sh.j2
+    dest: /usr/local/sbin/homelab-disk-monitor.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install daily disk threshold monitor systemd service unit
+  ansible.builtin.template:
+    src: templates/homelab-disk-monitor.service.j2
+    dest: /etc/systemd/system/homelab-disk-monitor.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: disk_monitor_service_unit
+
+- name: Install daily disk threshold monitor systemd timer unit
+  ansible.builtin.template:
+    src: templates/homelab-disk-monitor.timer.j2
+    dest: /etc/systemd/system/homelab-disk-monitor.timer
+    owner: root
+    group: root
+    mode: "0644"
+  register: disk_monitor_timer_unit
+
+- name: Reload systemd manager when disk hygiene unit files changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - (docker_prune_service_unit is defined and docker_prune_service_unit.changed) or
+      (docker_prune_timer_unit is defined and docker_prune_timer_unit.changed) or
+      (disk_monitor_service_unit is defined and disk_monitor_service_unit.changed) or
+      (disk_monitor_timer_unit is defined and disk_monitor_timer_unit.changed)
+
+- name: Check whether disk hygiene timer units exist before check-mode systemd queries
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+  loop:
+    - homelab-docker-prune.timer
+    - homelab-disk-monitor.timer
+  register: disk_hygiene_timer_stats
+  check_mode: false
+
+- name: Enable and start disk hygiene systemd timers
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    enabled: true
+    state: started
+  loop: "{{ disk_hygiene_timer_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not ansible_check_mode or (item.stat.exists | default(false))
+
+- name: Display automated disk hygiene summary
+  ansible.builtin.debug:
+    msg: |
+      ✅ Automated disk hygiene configured:
+      - Docker log rotation: {{ docker_log_driver | default('json-file') }}
+        (max-size={{ docker_log_max_size | default('10m') }}, max-file={{ docker_log_max_file | default('3') }})
+      - /etc/docker/daemon.json changed: {{ docker_daemon_json_config.changed }} (applies on next planned Docker restart)
+      - journald cap: SystemMaxUse={{ journald_system_max_use | default('500M') }} (/etc/systemd/journald.conf.d/10-size.conf)
+      - Weekly Docker prune timer: homelab-docker-prune.timer (until={{ docker_prune_until | default('168h') }})
+      - Daily disk monitor timer: homelab-disk-monitor.timer (threshold={{ disk_monitor_threshold_percent | default(80) }}%)

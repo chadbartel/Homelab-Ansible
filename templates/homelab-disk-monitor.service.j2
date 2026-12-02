@@ -1,0 +1,10 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+[Unit]
+Description=Daily Homelab disk usage threshold monitor
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homelab-disk-monitor.sh
+StandardOutput=journal
+StandardError=journal

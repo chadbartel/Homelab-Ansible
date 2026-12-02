@@ -1,0 +1,11 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+[Unit]
+Description=Run Homelab Docker image and build cache prune weekly
+
+[Timer]
+OnCalendar={{ docker_prune_on_calendar | default('Sun *-*-* 03:30:00') }}
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

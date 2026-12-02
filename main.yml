@@ -24,11 +24,16 @@
       ansible.builtin.systemd:
         name: systemd-resolved
         state: restarted
+
+    - name: Restart systemd-journald
+      ansible.builtin.systemd_service:
+        name: systemd-journald.service
+        state: restarted
   tasks:
     - name: Gather facts without privilege escalation
       ansible.builtin.setup:
       become: false
-      tags: ["bootstrap", "setup", "boot_resilience", "tailscale", "storage"]
+      tags: ["bootstrap", "setup", "boot_resilience", "disk_hygiene", "tailscale", "storage"]
 
     - name: Clean up any corrupted APT sources from failed previous runs
       ansible.builtin.file:
@@ -53,6 +58,13 @@
     - name: Install and configure Docker + python3-docker + NVIDIA toolkit
       ansible.builtin.include_tasks: tasks/docker.yml
       tags: ["bootstrap", "docker"]
+
+    - name: Configure automated disk hygiene (log rotation, journald cap, prune & monitor timers)
+      ansible.builtin.include_tasks:
+        file: tasks/disk_hygiene.yml
+        apply:
+          tags: ["bootstrap", "setup", "disk_hygiene"]
+      tags: ["bootstrap", "setup", "disk_hygiene"]
 
     - name: Verify Docker service is running and healthy
       ansible.builtin.systemd:

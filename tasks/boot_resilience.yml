@@ -1,10 +1,12 @@
 ---
 # Boot & hard-shutdown resilience for monolith:
 # 1. Mounts the dedicated 2 TB NVMe cleanly once at /var/lib/docker (passno=2)
-#    and bind-mounts /mnt/ollama_storage with x-systemd.requires-mounts-for,
-#    eliminating the dual-mount fsck EBUSY boot race after power outages.
-# 2. Installs a docker.service systemd drop-in + ExecStartPre preflight guard so
-#    Docker never silently falls back to stale root-filesystem state.
+#    and bind-mounts /mnt/ollama_storage and /var/lib/containerd with
+#    x-systemd.requires-mounts-for=/var/lib/docker, eliminating the dual-mount
+#    fsck EBUSY boot race and preventing containerd snapshotter from filling /.
+# 2. Installs containerd.service and docker.service systemd drop-ins +
+#    ExecStartPre preflight guards so neither daemon can silently fall back
+#    onto the root OS filesystem.
 # 3. Cleans up orphaned br-<12hex> bridges (and stale NAT MASQUERADE rules) so a
 #    dead bridge can never shadow homelab-bridge (172.18.0.0/16).
 # 4. Codifies homelab-containers-ensure.service for boot recovery.
@@ -67,24 +69,71 @@
   when:
     - docker_data_uuid.stdout | default('') | length > 0
 
-- name: Stop Docker before swapping its data mount to the dedicated NVMe
-  ansible.builtin.systemd_service:
-    name: docker
-    state: stopped
+- name: Check the currently mounted containerd storage filesystem UUID
+  ansible.builtin.command:
+    cmd: "findmnt --mountpoint {{ containerd_data_mount_path | default('/var/lib/containerd') }} --noheadings --output UUID"
+  register: containerd_current_mount_uuid
+  changed_when: false
+  failed_when: false
+  check_mode: false
   when:
     - docker_data_uuid.stdout | default('') | length > 0
+
+- name: Check whether containerd directory currently exists on host
+  ansible.builtin.stat:
+    path: "{{ containerd_data_mount_path | default('/var/lib/containerd') }}"
+  register: containerd_dir_stat
+  check_mode: false
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+
+- name: Record whether Docker or containerd storage requires NVMe migration
+  ansible.builtin.set_fact:
+    docker_storage_needs_swap: >-
+      {{
+        (docker_data_uuid.stdout | default('') | trim | length > 0)
+        and (docker_current_mount_uuid.stdout | default('') | trim != docker_data_uuid.stdout | default('') | trim)
+      }}
+    containerd_storage_needs_migration: >-
+      {{
+        (docker_data_uuid.stdout | default('') | trim | length > 0)
+        and (containerd_current_mount_uuid.stdout | default('') | trim != docker_data_uuid.stdout | default('') | trim)
+      }}
+
+- name: Stop Docker socket before swapping Docker or containerd NVMe mounts
+  ansible.builtin.systemd_service:
+    name: docker.socket
+    state: stopped
+  when:
+    - (docker_storage_needs_swap | bool) or (containerd_storage_needs_migration | bool)
     - ansible_facts.services['docker.service'] is defined
     - ansible_facts.services['docker.service'].state == 'running'
-    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
 
-- name: Clean up stale Docker bridge interfaces before swapping data mount
+- name: Stop Docker before swapping Docker or containerd NVMe mounts
+  ansible.builtin.systemd_service:
+    name: docker.service
+    state: stopped
+  when:
+    - (docker_storage_needs_swap | bool) or (containerd_storage_needs_migration | bool)
+    - ansible_facts.services['docker.service'] is defined
+    - ansible_facts.services['docker.service'].state == 'running'
+
+- name: Stop containerd before migrating its storage onto the dedicated NVMe
+  ansible.builtin.systemd_service:
+    name: containerd.service
+    state: stopped
+  when:
+    - containerd_storage_needs_migration | bool
+    - ansible_facts.services['containerd.service'] is defined
+    - ansible_facts.services['containerd.service'].state == 'running'
+
+- name: Clean up stale Docker bridge interfaces before swapping storage mounts
   ansible.builtin.command:
     cmd: /usr/local/sbin/homelab-cleanup-stale-bridges.sh --daemon-stopped
   register: docker_swap_bridge_cleanup
   changed_when: "'REMOVED_BRIDGE=' in docker_swap_bridge_cleanup.stdout"
   when:
-    - docker_data_uuid.stdout | default('') | length > 0
-    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+    - (docker_storage_needs_swap | bool) or (containerd_storage_needs_migration | bool)
 
 - name: Ensure Docker data mount directory exists
   ansible.builtin.file:
@@ -94,8 +143,7 @@
     group: root
     mode: "0711"
   when:
-    - docker_data_uuid.stdout | default('') | length > 0
-    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+    - docker_storage_needs_swap | bool
 
 - name: Mount Docker data filesystem by UUID with fsck ordering (passno=2)
   ansible.posix.mount:
@@ -107,8 +155,7 @@
     state: mounted
   register: docker_mount_changed
   when:
-    - docker_data_uuid.stdout | default('') | length > 0
-    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+    - docker_storage_needs_swap | bool
 
 - name: Ensure Docker data fstab entry uses fsck ordering (passno=2) without remounting active mount
   ansible.posix.mount:
@@ -121,7 +168,7 @@
   register: docker_fstab_updated
   when:
     - docker_data_uuid.stdout | default('') | length > 0
-    - docker_current_mount_uuid.stdout | default('') == docker_data_uuid.stdout | default('')
+    - not (docker_storage_needs_swap | bool)
 
 - name: Ensure Ollama storage mountpoint directory exists
   ansible.builtin.file:
@@ -160,23 +207,100 @@
     - docker_data_uuid.stdout | default('') | length > 0
     - ollama_current_mount_uuid.stdout | default('') == docker_data_uuid.stdout | default('')
 
-- name: Start Docker after swapping its data mount
-  ansible.builtin.systemd_service:
-    name: docker
-    state: started
+- name: Ensure containerd NVMe backing directory exists
+  ansible.builtin.file:
+    path: "{{ containerd_storage_source_path | default(docker_data_mount_path ~ '/containerd') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
   when:
     - docker_data_uuid.stdout | default('') | length > 0
-    - ansible_facts.services['docker.service'] is defined
-    - ansible_facts.services['docker.service'].state == 'running'
-    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
 
-- name: Install Docker preflight storage & stale-bridge guard script
+- name: Copy existing containerd state onto dedicated NVMe (preserving xattrs and hardlinks)  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    cmd: >-
+      rsync -aHAX --numeric-ids --delete
+      {{ containerd_data_mount_path | default('/var/lib/containerd') }}/
+      {{ containerd_storage_source_path | default(docker_data_mount_path ~ '/containerd') }}/
+  register: containerd_rsync
+  changed_when: true
+  when:
+    - containerd_storage_needs_migration | bool
+    - containerd_dir_stat.stat.exists | default(false)
+
+- name: Stage original root-filesystem containerd directory aside before bind-mounting NVMe
+  ansible.builtin.command:
+    cmd: >-
+      mv {{ containerd_data_mount_path | default('/var/lib/containerd') }}
+      {{ containerd_data_mount_path | default('/var/lib/containerd') }}.pre-migration
+  args:
+    creates: "{{ containerd_data_mount_path | default('/var/lib/containerd') }}.pre-migration"
+  when:
+    - containerd_storage_needs_migration | bool
+    - containerd_dir_stat.stat.exists | default(false)
+
+- name: Ensure clean containerd mountpoint directory exists on root filesystem
+  ansible.builtin.file:
+    path: "{{ containerd_data_mount_path | default('/var/lib/containerd') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when:
+    - containerd_storage_needs_migration | bool
+
+- name: Mount containerd storage as bind mount after /var/lib/docker on dedicated NVMe
+  ansible.posix.mount:
+    path: "{{ containerd_data_mount_path | default('/var/lib/containerd') }}"
+    src: "{{ containerd_storage_source_path | default(docker_data_mount_path ~ '/containerd') }}"
+    fstype: none
+    opts: "bind,nofail,x-systemd.requires-mounts-for={{ docker_data_mount_path }}"
+    passno: "0"
+    state: mounted
+  register: containerd_mount_changed
+  when:
+    - containerd_storage_needs_migration | bool
+
+- name: Ensure containerd storage fstab entry uses bind mount without disturbing active mount
+  ansible.posix.mount:
+    path: "{{ containerd_data_mount_path | default('/var/lib/containerd') }}"
+    src: "{{ containerd_storage_source_path | default(docker_data_mount_path ~ '/containerd') }}"
+    fstype: none
+    opts: "bind,nofail,x-systemd.requires-mounts-for={{ docker_data_mount_path }}"
+    passno: "0"
+    state: present
+  register: containerd_fstab_updated
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - not (containerd_storage_needs_migration | bool)
+
+- name: Install Docker & containerd preflight storage and stale-bridge guard script
   ansible.builtin.template:
     src: templates/homelab-docker-preflight.sh.j2
     dest: /usr/local/sbin/homelab-docker-preflight.sh
     owner: root
     group: root
     mode: "0755"
+  when: docker_data_uuid.stdout | default('') | length > 0
+
+- name: Create systemd drop-in directory for containerd.service
+  ansible.builtin.file:
+    path: /etc/systemd/system/containerd.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: docker_data_uuid.stdout | default('') | length > 0
+
+- name: Install containerd.service systemd drop-in requiring NVMe storage mounts before startup
+  ansible.builtin.template:
+    src: templates/containerd-storage-dropin.conf.j2
+    dest: /etc/systemd/system/containerd.service.d/10-homelab-storage.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: containerd_storage_dropin
   when: docker_data_uuid.stdout | default('') | length > 0
 
 - name: Create systemd drop-in directory for docker.service
@@ -223,8 +347,57 @@
       (docker_fstab_updated is defined and docker_fstab_updated.changed) or
       (ollama_mount_changed is defined and ollama_mount_changed.changed) or
       (ollama_fstab_updated is defined and ollama_fstab_updated.changed) or
+      (containerd_mount_changed is defined and containerd_mount_changed.changed) or
+      (containerd_fstab_updated is defined and containerd_fstab_updated.changed) or
+      (containerd_storage_dropin is defined and containerd_storage_dropin.changed) or
       (docker_storage_dropin is defined and docker_storage_dropin.changed) or
       (ensure_containers_unit is defined and ensure_containers_unit.changed)
+
+- name: Start containerd after migrating its storage to the dedicated NVMe
+  ansible.builtin.systemd_service:
+    name: containerd.service
+    state: started
+  when:
+    - containerd_storage_needs_migration | bool
+    - ansible_facts.services['containerd.service'] is defined
+
+- name: Start Docker socket after swapping storage mounts
+  ansible.builtin.systemd_service:
+    name: docker.socket
+    state: started
+  when:
+    - (docker_storage_needs_swap | bool) or (containerd_storage_needs_migration | bool)
+    - ansible_facts.services['docker.service'] is defined
+
+- name: Start Docker after swapping storage mounts
+  ansible.builtin.systemd_service:
+    name: docker.service
+    state: started
+  when:
+    - (docker_storage_needs_swap | bool) or (containerd_storage_needs_migration | bool)
+    - ansible_facts.services['docker.service'] is defined
+
+- name: Verify Docker daemon connectivity after containerd storage migration
+  ansible.builtin.command:
+    cmd: docker info
+  register: containerd_migration_docker_verify
+  changed_when: false
+  retries: 5
+  delay: 3
+  until: containerd_migration_docker_verify.rc == 0
+  when:
+    - not ansible_check_mode
+    - containerd_storage_needs_migration | bool
+    - ansible_facts.services['docker.service'] is defined
+
+- name: Remove pre-migration root-filesystem containerd backup after verifying Docker health
+  ansible.builtin.file:
+    path: "{{ containerd_data_mount_path | default('/var/lib/containerd') }}.pre-migration"
+    state: absent
+  when:
+    - not ansible_check_mode
+    - containerd_storage_needs_migration | bool
+    - containerd_migration_docker_verify.rc | default(1) == 0
 
 - name: Enable homelab-containers-ensure service on boot
   ansible.builtin.systemd_service:
@@ -278,8 +451,9 @@
   ansible.builtin.debug:
     msg: |
       ✅ Boot resilience & IP forwarding configured:
-      - Docker storage mount: {{ docker_data_mount_path }} (UUID={{ docker_data_uuid.stdout | default('n/a') }}, passno=2)
-      - Ollama storage bind mount: {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}
+      - Docker mount: {{ docker_data_mount_path }} (UUID={{ docker_data_uuid.stdout | default('n/a') }}, passno=2)
+      - containerd bind: {{ containerd_data_mount_path | default('/var/lib/containerd') }}
+      - Ollama bind: {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}
       - Stale bridge cleanup: {{ live_stale_bridge_cleanup.stdout | default('skipped') | trim }}
       - IPv4 forwarding: enabled (/etc/sysctl.d/99-tailscale.conf)
       - IPv6 forwarding: {{ "enabled" if enable_ipv6_forwarding | default(true) | bool else "disabled" }} (/etc/sysctl.d/99-tailscale.conf)
