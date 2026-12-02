@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Managed by Homelab-Ansible
+# Daily disk-usage threshold monitor for monolith filesystems.
+# Logs clearly to systemd journal/syslog (and optionally posts to a webhook)
+# whenever usage on any watched mount exceeds the configured percentage.
+
+set -euo pipefail
+
+THRESHOLD="${HOMELAB_DISK_THRESHOLD:-{{ disk_monitor_threshold_percent | default(80) }}}"
+WEBHOOK_URL="${HOMELAB_DISK_WEBHOOK_URL:-{{ disk_monitor_webhook_url | default('') }}}"
+HOSTNAME_STR="${HOMELAB_DISK_HOSTNAME:-$(hostname -s 2>/dev/null || echo monolith)}"
+
+if [[ -n "${HOMELAB_DISK_MOUNTS:-}" ]]; then
+  read -r -a MOUNTS <<< "$HOMELAB_DISK_MOUNTS"
+else
+  MOUNTS=(
+{% for mount_path in disk_monitor_mounts | default(['/', '/var/lib/docker', '/mnt/ssd_media']) %}
+    "{{ mount_path }}"
+{% endfor %}
+  )
+fi
+
+log_alert() {
+  local msg="$1"
+  echo "$msg" >&2
+  if command -v logger >/dev/null 2>&1; then
+    logger -t homelab-disk-monitor -p user.warning "$msg" || true
+  fi
+}
+
+ALERTS=()
+
+for mount_path in "${MOUNTS[@]}"; do
+  if [[ ! -e "$mount_path" ]]; then
+    msg="[homelab-disk-monitor] ALERT: host=${HOSTNAME_STR} mount=${mount_path} path does not exist"
+    log_alert "$msg"
+    ALERTS+=("$msg")
+    continue
+  fi
+
+  if [[ "$mount_path" != "/" ]] && command -v mountpoint >/dev/null 2>&1 && ! mountpoint -q "$mount_path"; then
+    msg="[homelab-disk-monitor] ALERT: host=${HOSTNAME_STR} mount=${mount_path} is NOT mounted"
+    log_alert "$msg"
+    ALERTS+=("$msg")
+    continue
+  fi
+
+  df_line="$(df -Pk "$mount_path" | awk 'NR==2 {print $5, $4, $2}')"
+  pct_raw="$(awk '{print $1}' <<< "$df_line")"
+  pct="${pct_raw%%%}"
+
+  if ! [[ "$pct" =~ ^[0-9]+$ ]]; then
+    msg="[homelab-disk-monitor] ALERT: host=${HOSTNAME_STR} mount=${mount_path} failed to parse usage (${df_line})"
+    log_alert "$msg"
+    ALERTS+=("$msg")
+    continue
+  fi
+
+  if (( pct > THRESHOLD )); then
+    msg="[homelab-disk-monitor] ALERT: host=${HOSTNAME_STR} mount=${mount_path} usage=${pct}% exceeds threshold=${THRESHOLD}%"
+    log_alert "$msg"
+    ALERTS+=("$msg")
+  else
+    echo "[homelab-disk-monitor] OK: host=${HOSTNAME_STR} mount=${mount_path} usage=${pct}% (threshold=${THRESHOLD}%)"
+  fi
+done
+
+if (( {% raw %}${#ALERTS[@]}{% endraw %} > 0 )); then
+  if [[ -n "$WEBHOOK_URL" ]]; then
+    payload_text="$(printf '%s\n' "${ALERTS[@]}")"
+    if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+      json_body="$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$payload_text")"
+      curl -fsS --max-time 10 -H 'Content-Type: application/json' -d "$json_body" "$WEBHOOK_URL" >/dev/null \
+        || echo "[homelab-disk-monitor] WARN: failed to deliver webhook alert to configured endpoint." >&2
+    fi
+  else
+    echo "[homelab-disk-monitor] INFO: No alert webhook/SNS configured; threshold breach logged to systemd journal/syslog." >&2
+  fi
+  exit 1
+fi
+
+exit 0

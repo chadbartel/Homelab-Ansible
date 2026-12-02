@@ -42,6 +42,12 @@ dispatcharr_django_secret_key: "dispatcharr_django_secret_key_2026_7b3f5d87d9a9f
 dispatcharr_puid: 1000
 dispatcharr_pgid: 1000
 
+# UID/GID for PostgreSQL 17 and Redis containers (official images run as 999:999)
+dispatcharr_db_uid: 999
+dispatcharr_db_gid: 999
+dispatcharr_redis_uid: 999
+dispatcharr_redis_gid: 999
+
 # GPU configuration (RTX 2070 SUPER)
 dispatcharr_enable_gpu: true
 dispatcharr_gpu_count: 1

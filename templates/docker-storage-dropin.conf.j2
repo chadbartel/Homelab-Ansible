@@ -1,11 +1,12 @@
 # Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
 # Ensures Docker never starts before the dedicated 2 TB NVMe storage mounts
-# ({{ docker_data_mount_path }} and {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }})
+# ({{ docker_data_mount_path }}, {{ containerd_data_mount_path | default('/var/lib/containerd') }},
+# and {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }})
 # are active after fsck/boot, preventing fallback onto stale root-filesystem Docker state.
 [Unit]
-Requires=var-lib-docker.mount mnt-ollama_storage.mount
-After=var-lib-docker.mount mnt-ollama_storage.mount mnt-ssd_media.mount
-RequiresMountsFor={{ docker_data_mount_path }} {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}
+Requires=var-lib-docker.mount var-lib-containerd.mount mnt-ollama_storage.mount
+After=var-lib-docker.mount var-lib-containerd.mount mnt-ollama_storage.mount mnt-ssd_media.mount
+RequiresMountsFor={{ docker_data_mount_path }} {{ containerd_data_mount_path | default('/var/lib/containerd') }} {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}
 
 [Service]
 ExecStartPre=/usr/local/sbin/homelab-docker-preflight.sh

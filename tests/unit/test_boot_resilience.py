@@ -1,7 +1,8 @@
-"""Unit tests for monolith boot resilience, stale bridge cleanup, and Tailscale fixes."""
+"""Unit tests for monolith boot resilience, containerd NVMe guards, disk hygiene, and Dispatcharr ownership."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -16,12 +17,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CLEANUP_SCRIPT = REPO_ROOT / "files" / "homelab-cleanup-stale-bridges.sh"
 PREFLIGHT_TEMPLATE = REPO_ROOT / "templates" / "homelab-docker-preflight.sh.j2"
 DROPIN_TEMPLATE = REPO_ROOT / "templates" / "docker-storage-dropin.conf.j2"
+CONTAINERD_DROPIN_TEMPLATE = REPO_ROOT / "templates" / "containerd-storage-dropin.conf.j2"
 ENSURE_SCRIPT_TEMPLATE = (
     REPO_ROOT / "templates" / "homelab-ensure-containers.sh.j2"
 )
 ENSURE_SERVICE_TEMPLATE = (
     REPO_ROOT / "templates" / "homelab-containers-ensure.service.j2"
 )
+DAEMON_JSON_TEMPLATE = REPO_ROOT / "templates" / "docker-daemon.json.j2"
+JOURNALD_CONF_TEMPLATE = REPO_ROOT / "templates" / "journald-size.conf.j2"
+PRUNE_SERVICE_TEMPLATE = REPO_ROOT / "templates" / "homelab-docker-prune.service.j2"
+PRUNE_TIMER_TEMPLATE = REPO_ROOT / "templates" / "homelab-docker-prune.timer.j2"
+DISK_MONITOR_SCRIPT_TEMPLATE = REPO_ROOT / "templates" / "homelab-disk-monitor.sh.j2"
+DISK_MONITOR_SERVICE_TEMPLATE = REPO_ROOT / "templates" / "homelab-disk-monitor.service.j2"
+DISK_MONITOR_TIMER_TEMPLATE = REPO_ROOT / "templates" / "homelab-disk-monitor.timer.j2"
 
 
 def _write_exec(path: Path, content: str) -> None:
@@ -268,6 +277,7 @@ def test_docker_preflight_fails_closed_when_wrong_uuid(tmp_path: Path) -> None:
         PREFLIGHT_TEMPLATE,
         {
             "docker_data_mount_path": "/var/lib/docker",
+            "containerd_data_mount_path": "/var/lib/containerd",
             "ollama_storage_mount_path": "/mnt/ollama_storage",
             "docker_data_uuid": {"stdout": "49dad3d7-2255-4c2b-b7a5-fea58342bf2e"},
         },
@@ -292,6 +302,52 @@ def test_docker_preflight_fails_closed_when_wrong_uuid(tmp_path: Path) -> None:
     assert "refusing to start Docker onto root filesystem" in res.stderr
 
 
+def test_containerd_preflight_fails_closed_when_containerd_on_root(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+
+    script_path = tmp_path / "preflight.sh"
+    rendered = _render_template(
+        PREFLIGHT_TEMPLATE,
+        {
+            "docker_data_mount_path": "/var/lib/docker",
+            "containerd_data_mount_path": "/var/lib/containerd",
+            "ollama_storage_mount_path": "/mnt/ollama_storage",
+            "docker_data_uuid": {"stdout": "49dad3d7-2255-4c2b-b7a5-fea58342bf2e"},
+        },
+    )
+    _write_exec(script_path, rendered)
+
+    # /var/lib/docker is on NVMe, but /var/lib/containerd is NOT mounted (on root)
+    _write_exec(
+        bin_dir / "mountpoint",
+        '#!/usr/bin/env bash\n[[ "$2" == "/var/lib/docker" ]]\n',
+    )
+    _write_exec(
+        bin_dir / "findmnt",
+        """#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == "/var/lib/docker" ]]; then
+    echo 49dad3d7-2255-4c2b-b7a5-fea58342bf2e
+    exit 0
+  fi
+done
+echo f8b65f87-5399-405d-a272-9d329adbfbda
+""",
+    )
+    _write_exec(bin_dir / "mount", "#!/usr/bin/env bash\nexit 32\n")
+    _write_exec(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+
+    res = _run_with_mock_path(
+        ["bash", str(script_path), "--containerd"],
+        bin_dir,
+        extra_env={"HOMELAB_PREFLIGHT_RETRIES": "2", "HOMELAB_PREFLIGHT_DELAY": "0"},
+    )
+    assert res.returncode == 1
+    assert "/var/lib/containerd" in res.stderr
+    assert "refusing to start containerd onto root filesystem" in res.stderr
+
+
 def test_docker_preflight_retries_and_succeeds_after_mount(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -302,6 +358,7 @@ def test_docker_preflight_retries_and_succeeds_after_mount(tmp_path: Path) -> No
         PREFLIGHT_TEMPLATE,
         {
             "docker_data_mount_path": "/var/lib/docker",
+            "containerd_data_mount_path": "/var/lib/containerd",
             "ollama_storage_mount_path": "/mnt/ollama_storage",
             "docker_data_uuid": {"stdout": "49dad3d7-2255-4c2b-b7a5-fea58342bf2e"},
         },
@@ -328,12 +385,19 @@ fi
     )
     _write_exec(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
 
-    res = _run_with_mock_path(
+    res_containerd = _run_with_mock_path(
+        ["bash", str(script_path), "--containerd"],
+        bin_dir,
+        extra_env={"HOMELAB_PREFLIGHT_RETRIES": "3", "HOMELAB_PREFLIGHT_DELAY": "0"},
+    )
+    assert res_containerd.returncode == 0, res_containerd.stderr
+
+    res_docker = _run_with_mock_path(
         ["bash", str(script_path)],
         bin_dir,
         extra_env={"HOMELAB_PREFLIGHT_RETRIES": "3", "HOMELAB_PREFLIGHT_DELAY": "0"},
     )
-    assert res.returncode == 0, res.stderr
+    assert res_docker.returncode == 0, res_docker.stderr
 
 
 def test_rendered_scripts_and_systemd_units_syntax(tmp_path: Path) -> None:
@@ -343,6 +407,7 @@ def test_rendered_scripts_and_systemd_units_syntax(tmp_path: Path) -> None:
         PREFLIGHT_TEMPLATE,
         {
             "docker_data_mount_path": "/var/lib/docker",
+            "containerd_data_mount_path": "/var/lib/containerd",
             "ollama_storage_mount_path": "/mnt/ollama_storage",
             "docker_data_uuid": {"stdout": "49dad3d7-2255-4c2b-b7a5-fea58342bf2e"},
         },
@@ -361,19 +426,32 @@ def test_rendered_scripts_and_systemd_units_syntax(tmp_path: Path) -> None:
     for expected_container in ("pihole", "proxy", "kokoro-fastapi", "trading-lab-app", "trading-lab-db"):
         assert expected_container in ensure_sh
 
+    containerd_dropin = _render_template(
+        CONTAINERD_DROPIN_TEMPLATE,
+        {
+            "docker_data_mount_path": "/var/lib/docker",
+            "containerd_data_mount_path": "/var/lib/containerd",
+        },
+    )
+    assert "Requires=var-lib-docker.mount var-lib-containerd.mount" in containerd_dropin
+    assert "After=var-lib-docker.mount var-lib-containerd.mount" in containerd_dropin
+    assert "RequiresMountsFor=/var/lib/docker /var/lib/containerd" in containerd_dropin
+    assert "ExecStartPre=/usr/local/sbin/homelab-docker-preflight.sh --containerd" in containerd_dropin
+
     dropin = _render_template(
         DROPIN_TEMPLATE,
         {
             "docker_data_mount_path": "/var/lib/docker",
+            "containerd_data_mount_path": "/var/lib/containerd",
             "ollama_storage_mount_path": "/mnt/ollama_storage",
         },
     )
-    assert "Requires=var-lib-docker.mount mnt-ollama_storage.mount" in dropin
-    assert "RequiresMountsFor=/var/lib/docker /mnt/ollama_storage" in dropin
+    assert "Requires=var-lib-docker.mount var-lib-containerd.mount mnt-ollama_storage.mount" in dropin
+    assert "RequiresMountsFor=/var/lib/docker /var/lib/containerd /mnt/ollama_storage" in dropin
     assert "ExecStartPre=/usr/local/sbin/homelab-docker-preflight.sh" in dropin
 
     service = _render_template(ENSURE_SERVICE_TEMPLATE, {})
-    assert "Requires=docker.service var-lib-docker.mount mnt-ollama_storage.mount" in service
+    assert "Requires=docker.service var-lib-docker.mount var-lib-containerd.mount mnt-ollama_storage.mount" in service
 
 
 def test_systemd_fstab_generator_bind_mount_ordering(tmp_path: Path) -> None:
@@ -388,7 +466,9 @@ def test_systemd_fstab_generator_bind_mount_ordering(tmp_path: Path) -> None:
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     fstab.write_text(
-        "/var/lib/docker /mnt/ollama_storage none bind,nofail,x-systemd.requires-mounts-for=/var/lib/docker 0 0\n",
+        "UUID=49dad3d7-2255-4c2b-b7a5-fea58342bf2e /var/lib/docker ext4 defaults,nofail 0 2\n"
+        "/var/lib/docker /mnt/ollama_storage none bind,nofail,x-systemd.requires-mounts-for=/var/lib/docker 0 0\n"
+        "/var/lib/docker/containerd /var/lib/containerd none bind,nofail,x-systemd.requires-mounts-for=/var/lib/docker 0 0\n",
         encoding="utf-8",
     )
     env = os.environ.copy()
@@ -401,21 +481,142 @@ def test_systemd_fstab_generator_bind_mount_ordering(tmp_path: Path) -> None:
         check=False,
     )
     assert res.returncode == 0, res.stderr
-    unit_file = out_dir / "mnt-ollama_storage.mount"
-    assert unit_file.exists()
-    content = unit_file.read_text(encoding="utf-8")
-    assert "RequiresMountsFor=/var/lib/docker" in content
-    assert "What=/var/lib/docker" in content
-    assert "Type=none" in content
+
+    ollama_unit = out_dir / "mnt-ollama_storage.mount"
+    assert ollama_unit.exists()
+    ollama_content = ollama_unit.read_text(encoding="utf-8")
+    assert "RequiresMountsFor=/var/lib/docker" in ollama_content
+    assert "What=/var/lib/docker" in ollama_content
+    assert "Type=none" in ollama_content
+
+    containerd_unit = out_dir / "var-lib-containerd.mount"
+    assert containerd_unit.exists()
+    containerd_content = containerd_unit.read_text(encoding="utf-8")
+    assert "RequiresMountsFor=/var/lib/docker" in containerd_content
+    assert "What=/var/lib/docker/containerd" in containerd_content
+    assert "Type=none" in containerd_content
 
 
-def test_repo_config_invariants_for_tailscale_portainer_and_mounts() -> None:
+def test_disk_hygiene_templates_and_json_validity(tmp_path: Path) -> None:
+    daemon_json_raw = _render_template(DAEMON_JSON_TEMPLATE, {})
+    daemon_cfg = json.loads(daemon_json_raw)
+    assert daemon_cfg["log-driver"] == "json-file"
+    assert daemon_cfg["log-opts"] == {"max-size": "10m", "max-file": "3"}
+    assert daemon_cfg["runtimes"]["nvidia"]["path"] == "nvidia-container-runtime"
+    assert daemon_cfg["runtimes"]["nvidia"]["args"] == []
+
+    journald_conf = _render_template(JOURNALD_CONF_TEMPLATE, {})
+    assert "[Journal]" in journald_conf
+    assert "SystemMaxUse=500M" in journald_conf
+
+    prune_svc = _render_template(PRUNE_SERVICE_TEMPLATE, {})
+    assert "ExecStart=/usr/bin/docker image prune -af --filter until=168h" in prune_svc
+    assert "ExecStart=/usr/bin/docker builder prune -af --filter until=168h" in prune_svc
+    assert "volume prune" not in prune_svc
+
+    prune_timer = _render_template(PRUNE_TIMER_TEMPLATE, {})
+    assert "OnCalendar=Sun" in prune_timer
+    assert "Persistent=true" in prune_timer
+
+    monitor_svc = _render_template(DISK_MONITOR_SERVICE_TEMPLATE, {})
+    assert "ExecStart=/usr/local/sbin/homelab-disk-monitor.sh" in monitor_svc
+
+    monitor_timer = _render_template(DISK_MONITOR_TIMER_TEMPLATE, {})
+    assert "OnCalendar=*-*-*" in monitor_timer
+    assert "Persistent=true" in monitor_timer
+
+    monitor_script = _render_template(DISK_MONITOR_SCRIPT_TEMPLATE, {})
+    monitor_path = tmp_path / "homelab-disk-monitor.sh"
+    monitor_path.write_text(monitor_script, encoding="utf-8")
+    assert subprocess.run(["bash", "-n", str(monitor_path)], check=False).returncode == 0
+
+
+def test_disk_monitor_threshold_ok_and_alert(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    logger_log = tmp_path / "syslog.log"
+
+    m_root = tmp_path / "root"
+    m_docker = tmp_path / "docker"
+    m_media = tmp_path / "media"
+    for d in (m_root, m_docker, m_media):
+        d.mkdir()
+
+    script_path = tmp_path / "disk-monitor.sh"
+    _write_exec(script_path, _render_template(DISK_MONITOR_SCRIPT_TEMPLATE, {}))
+
+    _write_exec(bin_dir / "mountpoint", "#!/usr/bin/env bash\nexit 0\n")
+    _write_exec(
+        bin_dir / "logger",
+        f'#!/usr/bin/env bash\necho "$*" >> "{logger_log}"\n',
+    )
+
+    # Case 1: All mounts at or below 80% threshold (including exact 80%)
+    _write_exec(
+        bin_dir / "df",
+        f"""#!/usr/bin/env bash
+case "$2" in
+  "{m_root}")   printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/root 100 25 75 25%% %s\\n" "$2" ;;
+  "{m_docker}") printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/nvme1 100 10 90 10%% %s\\n" "$2" ;;
+  "{m_media}")  printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda2 100 80 20 80%% %s\\n" "$2" ;;
+esac
+""",
+    )
+    res_ok = _run_with_mock_path(
+        ["bash", str(script_path)],
+        bin_dir,
+        extra_env={
+            "HOMELAB_DISK_THRESHOLD": "80",
+            "HOMELAB_DISK_MOUNTS": f"{m_root} {m_docker} {m_media}",
+            "HOMELAB_DISK_HOSTNAME": "monolith",
+        },
+    )
+    assert res_ok.returncode == 0, res_ok.stderr
+    assert "usage=25%" in res_ok.stdout
+    assert "usage=80%" in res_ok.stdout
+    assert not logger_log.exists()
+
+    # Case 2: One mount exceeds 80% (81%) -> non-zero exit + clear journal/syslog alert
+    _write_exec(
+        bin_dir / "df",
+        f"""#!/usr/bin/env bash
+case "$2" in
+  "{m_root}")   printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/root 100 81 19 81%% %s\\n" "$2" ;;
+  "{m_docker}") printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/nvme1 100 10 90 10%% %s\\n" "$2" ;;
+  "{m_media}")  printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda2 100 62 38 62%% %s\\n" "$2" ;;
+esac
+""",
+    )
+    res_alert = _run_with_mock_path(
+        ["bash", str(script_path)],
+        bin_dir,
+        extra_env={
+            "HOMELAB_DISK_THRESHOLD": "80",
+            "HOMELAB_DISK_MOUNTS": f"{m_root} {m_docker} {m_media}",
+            "HOMELAB_DISK_HOSTNAME": "monolith",
+        },
+    )
+    assert res_alert.returncode == 1
+    assert "ALERT: host=monolith" in res_alert.stderr
+    assert "usage=81% exceeds threshold=80%" in res_alert.stderr
+    assert "No alert webhook/SNS configured" in res_alert.stderr
+    assert logger_log.exists()
+    assert "usage=81% exceeds threshold=80%" in logger_log.read_text(encoding="utf-8")
+
+
+def test_repo_config_invariants_for_tailscale_portainer_mounts_and_dispatcharr() -> None:
     monolith_vars = yaml.safe_load(
         (REPO_ROOT / "group_vars" / "monolith.yml").read_text(encoding="utf-8")
     )
     assert monolith_vars["enable_ipv4_forwarding"] is True
     assert monolith_vars["enable_ipv6_forwarding"] is True
     assert monolith_vars["ollama_storage_mount_path"] == "/mnt/ollama_storage"
+    assert monolith_vars["containerd_data_mount_path"] == "/var/lib/containerd"
+    assert monolith_vars["docker_log_max_size"] == "10m"
+    assert monolith_vars["docker_log_max_file"] == "3"
+    assert monolith_vars["journald_system_max_use"] == "500M"
+    assert monolith_vars["disk_monitor_threshold_percent"] == 80
+    assert monolith_vars["disk_monitor_mounts"] == ["/", "/var/lib/docker", "/mnt/ssd_media"]
 
     portainer_tasks = (REPO_ROOT / "tasks" / "portainer.yml").read_text(encoding="utf-8")
     assert "/tmp/docker-stacks" not in portainer_tasks
@@ -423,6 +624,36 @@ def test_repo_config_invariants_for_tailscale_portainer_and_mounts() -> None:
 
     ssd_tasks = (REPO_ROOT / "tasks" / "ssd_media_drive.yml").read_text(encoding="utf-8")
     assert "defaults,nofail" in ssd_tasks
+
+    # Verify Dispatcharr PostgreSQL & Redis ownership defaults and non-clobbering task structure
+    dispatcharr_defaults = yaml.safe_load(
+        (REPO_ROOT / "roles" / "dispatcharr" / "defaults" / "main.yml").read_text(encoding="utf-8")
+    )
+    assert dispatcharr_defaults["dispatcharr_db_uid"] == 999
+    assert dispatcharr_defaults["dispatcharr_db_gid"] == 999
+    assert dispatcharr_defaults["dispatcharr_redis_uid"] == 999
+    assert dispatcharr_defaults["dispatcharr_redis_gid"] == 999
+
+    dispatcharr_tasks = yaml.safe_load(
+        (REPO_ROOT / "roles" / "dispatcharr" / "tasks" / "main.yml").read_text(encoding="utf-8")
+    )
+    dir_mode_task = next(
+        t for t in dispatcharr_tasks if "explicit directory permissions" in t.get("name", "")
+    )
+    assert "recurse" not in dir_mode_task["ansible.builtin.file"]
+    db_entry = next(i for i in dir_mode_task["loop"] if "dispatcharr_db_dir" in i["path"])
+    redis_entry = next(i for i in dir_mode_task["loop"] if "dispatcharr_redis_dir" in i["path"])
+    assert db_entry["owner"] == "{{ dispatcharr_db_uid }}"
+    assert db_entry["group"] == "{{ dispatcharr_db_gid }}"
+    assert db_entry["mode"] == "0700"
+    assert redis_entry["owner"] == "{{ dispatcharr_redis_uid }}"
+    assert redis_entry["group"] == "{{ dispatcharr_redis_gid }}"
+
+    recurse_task = next(
+        t for t in dispatcharr_tasks if "consistent recursive ownership" in t.get("name", "")
+    )
+    assert recurse_task["ansible.builtin.file"]["recurse"] is True
+    assert "mode" not in recurse_task["ansible.builtin.file"]
 
     # Verify Tailscale route idempotency expression handles exit node routes
     env = jinja2.Environment()

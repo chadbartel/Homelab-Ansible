@@ -1,0 +1,11 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+# Ensures containerd never starts before the dedicated 2 TB NVMe storage mounts
+# ({{ docker_data_mount_path }} and {{ containerd_data_mount_path | default('/var/lib/containerd') }})
+# are active after fsck/boot, preventing silent writes onto the root filesystem.
+[Unit]
+Requires=var-lib-docker.mount var-lib-containerd.mount
+After=var-lib-docker.mount var-lib-containerd.mount
+RequiresMountsFor={{ docker_data_mount_path }} {{ containerd_data_mount_path | default('/var/lib/containerd') }}
+
+[Service]
+ExecStartPre=/usr/local/sbin/homelab-docker-preflight.sh --containerd

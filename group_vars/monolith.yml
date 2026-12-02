@@ -13,11 +13,26 @@ ssd_media_drives:
 
 # Dedicated Docker data disk. This is mounted before Docker is installed or
 # restarted so the daemon always uses the secondary NVMe for /var/lib/docker,
-# and /mnt/ollama_storage bind-mounts it after fsck to prevent boot mount races.
+# while /var/lib/containerd and /mnt/ollama_storage bind-mount it after fsck
+# to prevent root-filesystem exhaustion and boot mount races.
 docker_data_device: "/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_2TB_S7L9NJ0L314443P"
 docker_data_format: true
 docker_data_mount_path: "/var/lib/docker"
+containerd_data_mount_path: "/var/lib/containerd"
+containerd_storage_source_path: "{{ docker_data_mount_path }}/containerd"
 ollama_storage_mount_path: "/mnt/ollama_storage"
+
+# Automated disk hygiene defaults (tasks/disk_hygiene.yml)
+docker_log_driver: "json-file"
+docker_log_max_size: "10m"
+docker_log_max_file: "3"
+docker_prune_until: "168h"
+journald_system_max_use: "500M"
+disk_monitor_threshold_percent: 80
+disk_monitor_mounts:
+  - "/"
+  - "/var/lib/docker"
+  - "/mnt/ssd_media"
 
 # Shared host storage exposed to all service containers.
 # These mounts provide cross-service access to media/data paths.

@@ -1,0 +1,13 @@
+{
+  "log-driver": "{{ docker_log_driver | default('json-file') }}",
+  "log-opts": {
+    "max-file": "{{ docker_log_max_file | default('3') }}",
+    "max-size": "{{ docker_log_max_size | default('10m') }}"
+  },
+  "runtimes": {
+    "nvidia": {
+      "args": [],
+      "path": "nvidia-container-runtime"
+    }
+  }
+}
