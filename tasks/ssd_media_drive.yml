@@ -8,7 +8,7 @@
   ansible.builtin.file:
     path: "{{ ssd_drive.mount_path }}"
     state: directory
-    mode: "0755"
+    mode: "0775"
   when: ssd_drive.device | length > 0
 
 - name: Check if SSD media device path exists
@@ -58,13 +58,28 @@
       (ssd_media_uuid_result.stdout | default('') | length == 0) or
       (ssd_media_fstype_result.stdout | default('') | length == 0)
 
-- name: Mount SSD media and add to fstab (by UUID)
+- name: Check currently mounted UUID for SSD media mount path
+  ansible.builtin.command:
+    cmd: "findmnt --noheadings --output UUID --target {{ ssd_drive.mount_path }}"
+  register: ssd_media_current_uuid
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - ssd_drive.device | length > 0
+    - ssd_media_device_stat.stat.exists | default(false)
+    - ssd_media_uuid_result.stdout is defined
+    - ssd_media_uuid_result.stdout | length > 0
+
+- name: Mount SSD media and add to fstab (by UUID with nofail)
   ansible.posix.mount:
     path: "{{ ssd_drive.mount_path }}"
     src: "UUID={{ ssd_media_uuid_result.stdout }}"
     fstype: "{{ ssd_media_fstype_result.stdout }}"
     state: mounted
-    opts: defaults
+    opts: defaults,nofail
+    passno: "0"
+  register: ssd_media_mount_result
   when:
     - ssd_drive.device | length > 0
     - ssd_media_device_stat.stat.exists | default(false)
@@ -72,3 +87,29 @@
     - ssd_media_uuid_result.stdout | length > 0
     - ssd_media_fstype_result.stdout is defined
     - ssd_media_fstype_result.stdout | length > 0
+    - ssd_media_current_uuid.stdout | default('') != ssd_media_uuid_result.stdout
+
+- name: Ensure SSD media fstab entry has nofail without remounting active mount
+  ansible.posix.mount:
+    path: "{{ ssd_drive.mount_path }}"
+    src: "UUID={{ ssd_media_uuid_result.stdout }}"
+    fstype: "{{ ssd_media_fstype_result.stdout }}"
+    state: present
+    opts: defaults,nofail
+    passno: "0"
+  register: ssd_media_fstab_result
+  when:
+    - ssd_drive.device | length > 0
+    - ssd_media_device_stat.stat.exists | default(false)
+    - ssd_media_uuid_result.stdout is defined
+    - ssd_media_uuid_result.stdout | length > 0
+    - ssd_media_fstype_result.stdout is defined
+    - ssd_media_fstype_result.stdout | length > 0
+    - ssd_media_current_uuid.stdout | default('') == ssd_media_uuid_result.stdout
+
+- name: Reload systemd after SSD fstab changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - (ssd_media_mount_result is defined and ssd_media_mount_result.changed) or
+      (ssd_media_fstab_result is defined and ssd_media_fstab_result.changed)

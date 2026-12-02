@@ -12,10 +12,12 @@ ssd_media_drives:
     mount_path: "/mnt/ssd_media2"
 
 # Dedicated Docker data disk. This is mounted before Docker is installed or
-# restarted so the daemon always uses the secondary NVMe for /var/lib/docker.
+# restarted so the daemon always uses the secondary NVMe for /var/lib/docker,
+# and /mnt/ollama_storage bind-mounts it after fsck to prevent boot mount races.
 docker_data_device: "/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_2TB_S7L9NJ0L314443P"
 docker_data_format: true
 docker_data_mount_path: "/var/lib/docker"
+ollama_storage_mount_path: "/mnt/ollama_storage"
 
 # Shared host storage exposed to all service containers.
 # These mounts provide cross-service access to media/data paths.
@@ -147,9 +149,10 @@ bootstrap_state_dirs:
     group: "1000"
     mode: "0775"
     recurse: yes
-# Tailscale IP forwarding (required for Tailscale subnet router / exit node capability)
+# Tailscale IP forwarding (required for Tailscale subnet router / exit node capability;
+# exit nodes advertise both 0.0.0.0/0 and ::/0 so IPv6 forwarding must stay enabled)
 enable_ipv4_forwarding: true
-enable_ipv6_forwarding: false  # Set to true if running Tailscale subnet router with IPv6
+enable_ipv6_forwarding: true
 
 # Jellyfin GPU configuration (NVIDIA RTX 2070 SUPER via Compose V2 device reservations)
 jellyfin_gpu_enabled: true  # NVIDIA driver installed and verified with Docker GPU access working

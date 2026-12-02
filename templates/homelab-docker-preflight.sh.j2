@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Managed by Homelab-Ansible
+# Runs as docker.service ExecStartPre to guarantee Docker NEVER boots onto the
+# stale root OS filesystem if /var/lib/docker or /mnt/ollama_storage failed or
+# raced fsck during boot, and clears any orphaned br-<12hex> bridges first.
+
+set -euo pipefail
+
+DOCKER_MOUNT="{{ docker_data_mount_path }}"
+OLLAMA_MOUNT="{{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}"
+EXPECTED_UUID="{{ docker_data_uuid.stdout }}"
+RETRY_ATTEMPTS="${HOMELAB_PREFLIGHT_RETRIES:-15}"
+RETRY_DELAY="${HOMELAB_PREFLIGHT_DELAY:-2}"
+
+verify_mount_uuid() {
+  local target="$1"
+  local expected="$2"
+  if ! mountpoint -q "$target"; then
+    return 1
+  fi
+  local actual
+  actual="$(findmnt --noheadings --output UUID --target "$target" 2>/dev/null | head -n1 | tr -d '[:space:]')"
+  [[ -n "$actual" && "$actual" == "$expected" ]]
+}
+
+ensure_mount() {
+  local target="$1"
+  local expected="$2"
+  local attempt=1
+  while (( attempt <= RETRY_ATTEMPTS )); do
+    if verify_mount_uuid "$target" "$expected"; then
+      return 0
+    fi
+    echo "[homelab-docker-preflight] $target not mounted on UUID $expected (attempt $attempt/$RETRY_ATTEMPTS); attempting mount..." >&2
+    mount "$target" 2>/dev/null || true
+    if verify_mount_uuid "$target" "$expected"; then
+      return 0
+    fi
+    sleep "$RETRY_DELAY"
+    (( attempt++ ))
+  done
+  echo "[homelab-docker-preflight] FATAL: $target is not mounted on dedicated NVMe UUID $expected; refusing to start Docker onto root filesystem." >&2
+  return 1
+}
+
+ensure_mount "$DOCKER_MOUNT" "$EXPECTED_UUID"
+ensure_mount "$OLLAMA_MOUNT" "$EXPECTED_UUID"
+
+if [[ -x /usr/local/sbin/homelab-cleanup-stale-bridges.sh ]]; then
+  /usr/local/sbin/homelab-cleanup-stale-bridges.sh --daemon-stopped || true
+fi
