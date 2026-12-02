@@ -15,6 +15,7 @@
       sudo tee /etc/apt/sources.list.d/tailscale.list > /dev/null
   args:
     creates: /etc/apt/sources.list.d/tailscale.list
+  register: tailscale_repo_added
   tags: ["tailscale", "repo"]
 
 - name: Verify Tailscale repository file was created
@@ -26,6 +27,7 @@
 - name: Update APT cache after adding Tailscale repository
   ansible.builtin.apt:
     update_cache: true
+  when: tailscale_repo_added is changed
   tags: ["tailscale", "repo"]
 
 - name: Display repository setup status

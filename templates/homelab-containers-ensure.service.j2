@@ -1,0 +1,16 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+[Unit]
+Description=Ensure Homelab Docker containers (especially Pi-hole DNS for Tailscale) are running on boot
+After=network-online.target var-lib-docker.mount mnt-ollama_storage.mount docker.service tailscaled.service
+Wants=network-online.target tailscaled.service
+Requires=docker.service var-lib-docker.mount mnt-ollama_storage.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homelab-ensure-containers.sh
+RemainAfterExit=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

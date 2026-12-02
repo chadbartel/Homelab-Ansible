@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Managed by Homelab-Ansible
+# Ensures all core homelab containers keep unless-stopped restart policy,
+# are running after boot, have no stale bridge routes shadowing homelab-bridge,
+# and that Pi-hole DNS is reachable on both localhost and {{ monolith_ip }}.
+
+set -euo pipefail
+
+CONTAINERS=(
+  pihole
+  proxy
+  portainer
+  jellyfin
+  bazarr
+  ollama
+  kokoro-fastapi
+  open-webui
+  audiobookshelf
+  dispatcharr-db
+  dispatcharr-redis
+  dispatcharr-web
+  dispatcharr-celery
+  trading-lab-db
+  trading-lab-app
+)
+
+if [[ -x /usr/local/sbin/homelab-cleanup-stale-bridges.sh ]]; then
+  /usr/local/sbin/homelab-cleanup-stale-bridges.sh || true
+fi
+
+echo "[homelab-ensure] Verifying restart policies and running state for core containers..."
+
+for c in "${CONTAINERS[@]}"; do
+  if docker inspect "$c" >/dev/null 2>&1; then
+    policy=$(docker inspect -f '{{ '{{.HostConfig.RestartPolicy.Name}}' }}' "$c" 2>/dev/null || echo "")
+    if [[ "$policy" != "unless-stopped" && "$policy" != "always" ]]; then
+      echo "[homelab-ensure] Updating restart policy for $c ($policy -> unless-stopped)"
+      docker update --restart unless-stopped "$c" >/dev/null
+    fi
+
+    running=$(docker inspect -f '{{ '{{.State.Running}}' }}' "$c" 2>/dev/null || echo "false")
+    if [[ "$running" != "true" ]]; then
+      echo "[homelab-ensure] Starting stopped container: $c"
+      docker start "$c" >/dev/null
+    fi
+  fi
+done
+
+# Wait up to 30 seconds for Pi-hole DNS on both loopback and LAN IP to respond
+for _ in {1..15}; do
+  if dig @127.0.0.1 -p 53 jellyfin.{{ local_domain }} +short +time=1 +tries=1 >/dev/null 2>&1 \
+    && dig @{{ monolith_ip }} -p 53 jellyfin.{{ local_domain }} +short +time=1 +tries=1 >/dev/null 2>&1; then
+    echo "[homelab-ensure] Pi-hole DNS verified ready on 127.0.0.1:53 and {{ monolith_ip }}:53."
+    break
+  fi
+  sleep 2
+done
+
+echo "[homelab-ensure] All core containers verified."

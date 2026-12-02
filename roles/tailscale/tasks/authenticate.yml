@@ -8,6 +8,7 @@
   register: tailscale_status
   changed_when: false
   failed_when: false
+  check_mode: false
   tags: ["tailscale", "auth"]
 
 - name: Parse Tailscale status
@@ -66,6 +67,7 @@
   register: tailscale_preferences_raw
   changed_when: false
   failed_when: false
+  check_mode: false
   when: not (tailscale_needs_auth | default(false))
   tags: ["tailscale", "auth"]
 
@@ -76,6 +78,18 @@
     - tailscale_preferences_raw is defined
     - tailscale_preferences_raw.rc == 0
     - tailscale_preferences_raw.stdout | length > 0
+  tags: ["tailscale", "auth"]
+
+- name: Compute expected Tailscale advertised routes (including exit node routes)
+  ansible.builtin.set_fact:
+    tailscale_expected_advertise_routes: >-
+      {{
+        (
+          (tailscale_advertise_routes.split(',') | map('trim') | reject('equalto', '') | list)
+          + (['0.0.0.0/0', '::/0'] if (tailscale_advertise_exit_node | default(false) | bool) else [])
+        ) | unique | sort
+      }}
+  when: tailscale_preferences is defined
   tags: ["tailscale", "auth"]
 
 - name: Advertise the LAN route when local route state differs
@@ -89,9 +103,7 @@
       - "--accept-dns={{ tailscale_accept_dns | bool | string | lower }}"
   when:
     - tailscale_preferences is defined
-    - >-
-      (tailscale_preferences.AdvertiseRoutes | default([], true) | sort) !=
-      (tailscale_advertise_routes.split(',') | map('trim') | reject('equalto', '') | list | sort)
+    - (tailscale_preferences.AdvertiseRoutes | default([], true) | unique | sort) != tailscale_expected_advertise_routes
   changed_when: true
   tags: ["tailscale", "auth"]
 

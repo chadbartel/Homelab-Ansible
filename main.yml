@@ -28,7 +28,7 @@
     - name: Gather facts without privilege escalation
       ansible.builtin.setup:
       become: false
-      tags: ["bootstrap", "setup"]
+      tags: ["bootstrap", "setup", "boot_resilience", "tailscale", "storage"]
 
     - name: Clean up any corrupted APT sources from failed previous runs
       ansible.builtin.file:
@@ -39,9 +39,16 @@
         - /etc/apt/sources.list.d/docker.list
       tags: ["bootstrap", "setup"]
 
-    - name: Run initial setup tasks (sysctl, networking, etc.)
+    - name: Run initial setup tasks (packages, NVIDIA drivers, venv, SSH)
       ansible.builtin.include_tasks: tasks/initial_setup.yml
       tags: ["bootstrap", "setup"]
+
+    - name: Configure boot storage resilience, stale bridge cleanup, and IP forwarding
+      ansible.builtin.include_tasks:
+        file: tasks/boot_resilience.yml
+        apply:
+          tags: ["bootstrap", "setup", "boot_resilience"]
+      tags: ["bootstrap", "setup", "boot_resilience"]
 
     - name: Install and configure Docker + python3-docker + NVIDIA toolkit
       ansible.builtin.include_tasks: tasks/docker.yml
@@ -91,7 +98,10 @@
       tags: ["bootstrap", "tailscale"]
 
     - name: Prepare SSD media drives (mount locally via UUID)
-      ansible.builtin.include_tasks: tasks/ssd_media_drive.yml
+      ansible.builtin.include_tasks:
+        file: tasks/ssd_media_drive.yml
+        apply:
+          tags: ["bootstrap", "storage"]
       loop: "{{ ssd_media_drives | default([]) }}"
       loop_control:
         loop_var: ssd_drive
@@ -166,7 +176,7 @@
     - name: Gather facts without privilege escalation
       ansible.builtin.setup:
       become: false
-      tags: ["deploy", "setup", "ai_stack", "trading_lab"]
+      tags: ["deploy", "setup", "portainer", "ai_stack", "trading_lab"]
 
     - name: Ensure homelab-bridge Docker network exists
       community.docker.docker_network:
@@ -176,7 +186,10 @@
       tags: ["deploy", "network"]
 
     - name: Deploy Portainer server
-      ansible.builtin.include_tasks: tasks/portainer.yml
+      ansible.builtin.include_tasks:
+        file: tasks/portainer.yml
+        apply:
+          tags: ["deploy", "portainer"]
       tags: ["deploy", "portainer"]
 
     - name: Deploy Dispatcharr (IPTV/VOD platform with GPU acceleration)

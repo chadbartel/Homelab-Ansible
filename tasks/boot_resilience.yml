@@ -1,0 +1,285 @@
+---
+# Boot & hard-shutdown resilience for monolith:
+# 1. Mounts the dedicated 2 TB NVMe cleanly once at /var/lib/docker (passno=2)
+#    and bind-mounts /mnt/ollama_storage with x-systemd.requires-mounts-for,
+#    eliminating the dual-mount fsck EBUSY boot race after power outages.
+# 2. Installs a docker.service systemd drop-in + ExecStartPre preflight guard so
+#    Docker never silently falls back to stale root-filesystem state.
+# 3. Cleans up orphaned br-<12hex> bridges (and stale NAT MASQUERADE rules) so a
+#    dead bridge can never shadow homelab-bridge (172.18.0.0/16).
+# 4. Codifies homelab-containers-ensure.service for boot recovery.
+# 5. Configures persistent IPv4 + IPv6 forwarding in /etc/sysctl.d/99-tailscale.conf
+#    without conflicting /etc/sysctl.conf overrides.
+
+- name: Gather service facts before validating Docker storage mounts
+  ansible.builtin.service_facts:
+
+- name: Install stale Docker bridge cleanup helper
+  ansible.builtin.copy:
+    src: files/homelab-cleanup-stale-bridges.sh
+    dest: /usr/local/sbin/homelab-cleanup-stale-bridges.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check whether the Docker data device exists
+  ansible.builtin.stat:
+    path: "{{ docker_data_device | default('') }}"
+  register: docker_data_device_stat
+  when: docker_data_device | default('') | length > 0
+
+- name: Ensure the Docker data device is formatted as ext4
+  community.general.filesystem:
+    dev: "{{ docker_data_device }}"
+    fstype: ext4
+  when:
+    - docker_data_device | default('') | length > 0
+    - docker_data_device_stat.stat.exists | default(false)
+    - docker_data_format | default(false) | bool
+
+- name: Read the Docker data filesystem UUID
+  ansible.builtin.command:
+    cmd: "blkid -s UUID -o value {{ docker_data_device }}"
+  register: docker_data_uuid
+  changed_when: false
+  check_mode: false
+  when:
+    - docker_data_device | default('') | length > 0
+    - docker_data_device_stat.stat.exists | default(false)
+
+- name: Check the currently mounted Docker data filesystem UUID
+  ansible.builtin.command:
+    cmd: "findmnt --noheadings --output UUID --target {{ docker_data_mount_path }}"
+  register: docker_current_mount_uuid
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+
+- name: Check the currently mounted Ollama storage filesystem UUID
+  ansible.builtin.command:
+    cmd: "findmnt --noheadings --output UUID --target {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}"
+  register: ollama_current_mount_uuid
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+
+- name: Stop Docker before swapping its data mount to the dedicated NVMe
+  ansible.builtin.systemd_service:
+    name: docker
+    state: stopped
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - ansible_facts.services['docker.service'] is defined
+    - ansible_facts.services['docker.service'].state == 'running'
+    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+
+- name: Clean up stale Docker bridge interfaces before swapping data mount
+  ansible.builtin.command:
+    cmd: /usr/local/sbin/homelab-cleanup-stale-bridges.sh --daemon-stopped
+  register: docker_swap_bridge_cleanup
+  changed_when: "'REMOVED_BRIDGE=' in docker_swap_bridge_cleanup.stdout"
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+
+- name: Ensure Docker data mount directory exists
+  ansible.builtin.file:
+    path: "{{ docker_data_mount_path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0711"
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+
+- name: Mount Docker data filesystem by UUID with fsck ordering (passno=2)
+  ansible.posix.mount:
+    path: "{{ docker_data_mount_path }}"
+    src: "UUID={{ docker_data_uuid.stdout }}"
+    fstype: ext4
+    opts: defaults,nofail
+    passno: "2"
+    state: mounted
+  register: docker_mount_changed
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+
+- name: Ensure Docker data fstab entry uses fsck ordering (passno=2) without remounting active mount
+  ansible.posix.mount:
+    path: "{{ docker_data_mount_path }}"
+    src: "UUID={{ docker_data_uuid.stdout }}"
+    fstype: ext4
+    opts: defaults,nofail
+    passno: "2"
+    state: present
+  register: docker_fstab_updated
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - docker_current_mount_uuid.stdout | default('') == docker_data_uuid.stdout | default('')
+
+- name: Ensure Ollama storage mountpoint directory exists
+  ansible.builtin.file:
+    path: "{{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - ollama_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+
+- name: Mount Ollama storage as bind mount after /var/lib/docker (eliminates dual-device fsck race)
+  ansible.posix.mount:
+    path: "{{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}"
+    src: "{{ docker_data_mount_path }}"
+    fstype: none
+    opts: "bind,nofail,x-systemd.requires-mounts-for={{ docker_data_mount_path }}"
+    passno: "0"
+    state: mounted
+  register: ollama_mount_changed
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - ollama_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+
+- name: Ensure Ollama storage fstab entry uses bind mount without disturbing active mount
+  ansible.posix.mount:
+    path: "{{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}"
+    src: "{{ docker_data_mount_path }}"
+    fstype: none
+    opts: "bind,nofail,x-systemd.requires-mounts-for={{ docker_data_mount_path }}"
+    passno: "0"
+    state: present
+  register: ollama_fstab_updated
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - ollama_current_mount_uuid.stdout | default('') == docker_data_uuid.stdout | default('')
+
+- name: Start Docker after swapping its data mount
+  ansible.builtin.systemd_service:
+    name: docker
+    state: started
+  when:
+    - docker_data_uuid.stdout | default('') | length > 0
+    - ansible_facts.services['docker.service'] is defined
+    - ansible_facts.services['docker.service'].state == 'running'
+    - docker_current_mount_uuid.stdout | default('') != docker_data_uuid.stdout | default('')
+
+- name: Install Docker preflight storage & stale-bridge guard script
+  ansible.builtin.template:
+    src: templates/homelab-docker-preflight.sh.j2
+    dest: /usr/local/sbin/homelab-docker-preflight.sh
+    owner: root
+    group: root
+    mode: "0755"
+  when: docker_data_uuid.stdout | default('') | length > 0
+
+- name: Create systemd drop-in directory for docker.service
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: docker_data_uuid.stdout | default('') | length > 0
+
+- name: Install docker.service systemd drop-in requiring NVMe storage mounts before startup
+  ansible.builtin.template:
+    src: templates/docker-storage-dropin.conf.j2
+    dest: /etc/systemd/system/docker.service.d/10-homelab-storage.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_storage_dropin
+  when: docker_data_uuid.stdout | default('') | length > 0
+
+- name: Install boot container watchdog script
+  ansible.builtin.template:
+    src: templates/homelab-ensure-containers.sh.j2
+    dest: /usr/local/bin/homelab-ensure-containers.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install homelab-containers-ensure systemd unit
+  ansible.builtin.template:
+    src: templates/homelab-containers-ensure.service.j2
+    dest: /etc/systemd/system/homelab-containers-ensure.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: ensure_containers_unit
+
+- name: Reload systemd manager when fstab or unit files changed (without restarting Docker)
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - (docker_mount_changed is defined and docker_mount_changed.changed) or
+      (docker_fstab_updated is defined and docker_fstab_updated.changed) or
+      (ollama_mount_changed is defined and ollama_mount_changed.changed) or
+      (ollama_fstab_updated is defined and ollama_fstab_updated.changed) or
+      (docker_storage_dropin is defined and docker_storage_dropin.changed) or
+      (ensure_containers_unit is defined and ensure_containers_unit.changed)
+
+- name: Enable homelab-containers-ensure service on boot
+  ansible.builtin.systemd_service:
+    name: homelab-containers-ensure.service
+    enabled: true
+
+- name: Check whether stale bridge cleanup script is present on host
+  ansible.builtin.stat:
+    path: /usr/local/sbin/homelab-cleanup-stale-bridges.sh
+  register: stale_bridge_script_stat
+  check_mode: false
+
+- name: Clean up any orphaned Docker bridge interfaces shadowing active subnets
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/homelab-cleanup-stale-bridges.sh{{ ' --dry-run' if ansible_check_mode else '' }}"
+  register: live_stale_bridge_cleanup
+  changed_when: "'REMOVED_BRIDGE=' in live_stale_bridge_cleanup.stdout or 'WOULD_REMOVE_BRIDGE=' in live_stale_bridge_cleanup.stdout"
+  check_mode: false
+  when: stale_bridge_script_stat.stat.exists or not ansible_check_mode
+
+# Configure IP forwarding in a single authoritative drop-in (/etc/sysctl.d/99-tailscale.conf)
+# and remove conflicting lines from /etc/sysctl.conf so reboot never reverts IPv6 forwarding.
+- name: Remove conflicting IP forwarding entries from /etc/sysctl.conf
+  ansible.builtin.lineinfile:
+    path: /etc/sysctl.conf
+    regexp: "{{ item }}"
+    state: absent
+  loop:
+    - '^\s*net\.ipv4\.ip_forward\s*='
+    - '^\s*net\.ipv6\.conf\.all\.forwarding\s*='
+
+- name: Enable persistent IPv4 forwarding for Tailscale
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_file: /etc/sysctl.d/99-tailscale.conf
+    sysctl_set: true
+    state: present
+    reload: true
+
+- name: Configure persistent IPv6 forwarding for Tailscale exit node
+  ansible.posix.sysctl:
+    name: net.ipv6.conf.all.forwarding
+    value: '{{ "1" if enable_ipv6_forwarding | default(true) | bool else "0" }}'
+    sysctl_file: /etc/sysctl.d/99-tailscale.conf
+    sysctl_set: true
+    state: present
+    reload: true
+
+- name: Display boot resilience & IP forwarding summary
+  ansible.builtin.debug:
+    msg: |
+      ✅ Boot resilience & IP forwarding configured:
+      - Docker storage mount: {{ docker_data_mount_path }} (UUID={{ docker_data_uuid.stdout | default('n/a') }}, passno=2)
+      - Ollama storage bind mount: {{ ollama_storage_mount_path | default('/mnt/ollama_storage') }}
+      - Stale bridge cleanup: {{ live_stale_bridge_cleanup.stdout | default('skipped') | trim }}
+      - IPv4 forwarding: enabled (/etc/sysctl.d/99-tailscale.conf)
+      - IPv6 forwarding: {{ "enabled" if enable_ipv6_forwarding | default(true) | bool else "disabled" }} (/etc/sysctl.d/99-tailscale.conf)

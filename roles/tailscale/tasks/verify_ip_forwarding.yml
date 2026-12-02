@@ -6,6 +6,7 @@
     cmd: sysctl net.ipv4.ip_forward
   register: ipv4_forward_check
   changed_when: false
+  check_mode: false
   tags: ["tailscale", "verify"]
 
 - name: Check IPv6 forwarding is enabled (optional)
@@ -13,6 +14,7 @@
     cmd: sysctl net.ipv6.conf.all.forwarding
   register: ipv6_forward_check
   changed_when: false
+  check_mode: false
   tags: ["tailscale", "verify"]
 
 - name: Verify IPv4 forwarding matches expected value
@@ -21,6 +23,17 @@
       - "'net.ipv4.ip_forward = 1' in ipv4_forward_check.stdout"
     fail_msg: "IPv4 forwarding is not enabled! Exit node and subnet router will not work."
     success_msg: "IPv4 forwarding is enabled."
+  tags: ["tailscale", "verify"]
+
+- name: Verify IPv6 forwarding matches expected value when exit node or IPv6 forwarding is enabled
+  ansible.builtin.assert:
+    that:
+      - "'net.ipv6.conf.all.forwarding = 1' in ipv6_forward_check.stdout"
+    fail_msg: "IPv6 forwarding is disabled! Tailscale exit node advertises ::/0 and requires net.ipv6.conf.all.forwarding = 1."
+    success_msg: "IPv6 forwarding is enabled."
+  when:
+    - not ansible_check_mode
+    - (tailscale_advertise_exit_node | default(false) | bool) or (enable_ipv6_forwarding | default(false) | bool)
   tags: ["tailscale", "verify"]
 
 - name: Display IP forwarding verification

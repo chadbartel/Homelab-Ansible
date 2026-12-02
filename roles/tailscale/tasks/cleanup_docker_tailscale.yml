@@ -8,6 +8,8 @@
   register: tailscale_containers
   changed_when: false
   failed_when: false
+  check_mode: false
+  tags: ["cleanup", "tailscale"]
 
 - name: Stop and remove old Tailscale Docker container (if present)
   ansible.builtin.command:
