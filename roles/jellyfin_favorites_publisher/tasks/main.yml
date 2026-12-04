@@ -1,68 +1,6 @@
 ---
 # Deploy the nightly Jellyfin favorites outbound AWS SNS publisher on monolith.
 
-- name: Ensure python3-venv is installed for isolated virtualenv management
-  ansible.builtin.apt:
-    name: python3-venv
-    state: present
-    update_cache: false
-
-- name: Create dedicated jellyfin-sync system group
-  ansible.builtin.group:
-    name: "{{ jellyfin_favorites_system_group }}"
-    system: true
-    state: present
-
-- name: Create dedicated non-root jellyfin-sync system user
-  ansible.builtin.user:
-    name: "{{ jellyfin_favorites_system_user }}"
-    group: "{{ jellyfin_favorites_system_group }}"
-    system: true
-    shell: /usr/sbin/nologin
-    create_home: false
-    state: present
-
-- name: Create install, application, and configuration directories
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: root
-    group: "{{ jellyfin_favorites_system_group }}"
-    mode: "0750"
-  loop:
-    - "{{ jellyfin_favorites_install_dir }}"
-    - "{{ jellyfin_favorites_install_dir }}/app"
-    - "{{ jellyfin_favorites_config_dir }}"
-
-- name: Deploy pinned Python requirements for jellyfin-favorites-publisher
-  ansible.builtin.copy:
-    src: requirements.txt
-    dest: "{{ jellyfin_favorites_install_dir }}/requirements.txt"
-    owner: root
-    group: "{{ jellyfin_favorites_system_group }}"
-    mode: "0644"
-
-- name: Deploy SOLID Python publisher application modules
-  ansible.builtin.copy:
-    src: "app/{{ item }}"
-    dest: "{{ jellyfin_favorites_install_dir }}/app/{{ item }}"
-    owner: root
-    group: "{{ jellyfin_favorites_system_group }}"
-    mode: "0644"
-  loop:
-    - __init__.py
-    - ports.py
-    - adapters.py
-    - service.py
-    - cli.py
-
-- name: Install pinned dependencies into isolated virtualenv
-  ansible.builtin.pip:
-    requirements: "{{ jellyfin_favorites_install_dir }}/requirements.txt"
-    virtualenv: "{{ jellyfin_favorites_install_dir }}/.venv"
-    virtualenv_command: "{{ jellyfin_favorites_python_bin }} -m venv"
-    state: present
-
 - name: Resolve Jellyfin API key and detect missing Ansible Vault variable names
   ansible.builtin.set_fact:
     jellyfin_favorites_effective_api_key: >-
@@ -100,36 +38,86 @@
       }}
   no_log: true
 
-- name: Fail fast if required Ansible Vault variables are missing in strict mode
-  ansible.builtin.fail:
-    msg: >-
+- name: Assert all required Ansible Vault variables are defined before deployment
+  ansible.builtin.assert:
+    that:
+      - jellyfin_favorites_missing_vault_vars | length == 0
+    fail_msg: >-
       Missing required Ansible Vault variable(s) for jellyfin_favorites_publisher:
       {{ jellyfin_favorites_missing_vault_vars | join(', ') }}.
-      Add them via `ansible-vault edit vault.yml` (see SECRETS_TODO.md and README.md).
-  when:
-    - jellyfin_favorites_missing_vault_vars | length > 0
-    - jellyfin_favorites_require_vault | bool
+      Add these keys via `ansible-vault edit vault.yml` (see SECRETS_TODO.md and README.md),
+      then re-run `ansible-playbook main.yml -i inventory.yml --tags jellyfin-favorites-publisher`.
+    quiet: true
 
-- name: Warn when Jellyfin favorites publisher vault variables are not yet configured
-  ansible.builtin.debug:
-    msg: >-
-      Skipping /etc/jellyfin-favorites-publisher/env and timer activation because the
-      following Ansible Vault variable(s) are not yet set in vault.yml:
-      {{ jellyfin_favorites_missing_vault_vars | join(', ') }}.
-      Add them via `ansible-vault edit vault.yml`, then run
-      `ansible-playbook main.yml -i inventory.yml --tags jellyfin-favorites-publisher`.
-  when:
-    - jellyfin_favorites_missing_vault_vars | length > 0
-    - not (jellyfin_favorites_require_vault | bool)
+- name: Ensure python3-venv is installed for isolated virtualenv management
+  ansible.builtin.apt:
+    name: python3-venv
+    state: present
+    update_cache: false
+
+- name: Create dedicated jellyfin-sync system group
+  ansible.builtin.group:
+    name: "{{ jellyfin_favorites_system_group }}"
+    system: true
+    state: present
+
+- name: Create dedicated non-root jellyfin-sync system user
+  ansible.builtin.user:
+    name: "{{ jellyfin_favorites_system_user }}"
+    group: "{{ jellyfin_favorites_system_group }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    state: present
+
+- name: Create install, application, and environment directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: "{{ jellyfin_favorites_system_group }}"
+    mode: "0750"
+  loop:
+    - "{{ jellyfin_favorites_install_dir }}"
+    - "{{ jellyfin_favorites_install_dir }}/app"
+    - "{{ jellyfin_favorites_env_dir }}"
+
+- name: Deploy pinned Python requirements for jellyfin-favorites-publisher
+  ansible.builtin.copy:
+    src: requirements.txt
+    dest: "{{ jellyfin_favorites_install_dir }}/requirements.txt"
+    owner: root
+    group: "{{ jellyfin_favorites_system_group }}"
+    mode: "0644"
+
+- name: Deploy SOLID Python publisher application modules
+  ansible.builtin.copy:
+    src: "app/{{ item }}"
+    dest: "{{ jellyfin_favorites_install_dir }}/app/{{ item }}"
+    owner: root
+    group: "{{ jellyfin_favorites_system_group }}"
+    mode: "0644"
+  loop:
+    - __init__.py
+    - ports.py
+    - adapters.py
+    - service.py
+    - cli.py
+
+- name: Install pinned dependencies into isolated virtualenv
+  ansible.builtin.pip:
+    requirements: "{{ jellyfin_favorites_install_dir }}/requirements.txt"
+    virtualenv: "{{ jellyfin_favorites_install_dir }}/.venv"
+    virtualenv_command: "{{ jellyfin_favorites_python_bin }} -m venv"
+    state: present
 
 - name: Render restricted environment file for jellyfin-favorites-publisher
   ansible.builtin.template:
     src: env.j2
-    dest: "{{ jellyfin_favorites_config_dir }}/env"
+    dest: "{{ jellyfin_favorites_env_file }}"
     owner: root
     group: "{{ jellyfin_favorites_system_group }}"
     mode: "0640"
-  when: jellyfin_favorites_missing_vault_vars | length == 0
   no_log: true
 
 - name: Deploy systemd oneshot service unit for jellyfin-favorites-publisher
@@ -150,7 +138,7 @@
     mode: "0644"
   notify: Reload systemd daemon for jellyfin favorites publisher
 
-- name: Flush systemd reload handler before managing timer
+- name: Flush systemd reload handler before enabling timer
   ansible.builtin.meta: flush_handlers
 
 - name: Enable and start jellyfin-favorites-publisher nightly systemd timer
@@ -159,4 +147,3 @@
     daemon_reload: true
     enabled: true
     state: started
-  when: jellyfin_favorites_missing_vault_vars | length == 0
