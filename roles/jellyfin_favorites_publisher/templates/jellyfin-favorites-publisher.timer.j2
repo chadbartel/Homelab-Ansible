@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly timer for Jellyfin favorites outbound SNS publisher
+
+[Timer]
+OnCalendar={{ jellyfin_favorites_schedule }}
+RandomizedDelaySec={{ jellyfin_favorites_randomized_delay }}
+Persistent=true
+Unit=jellyfin-favorites-publisher.service
+
+[Install]
+WantedBy=timers.target

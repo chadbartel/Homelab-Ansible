@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: jellyfin_favorites_publisher
+  namespace: homelab
+  author: "Homelab Automation"
+  description: "Deploy nightly systemd timer publishing Jellyfin favorite audio track MBIDs outbound to AWS SNS"
+  company: "Homelab"
+  license: "MIT"
+  min_ansible_version: "2.18"
+  platforms:
+    - name: "Ubuntu"
+      versions:
+        - "jammy"
+        - "noble"
+  galaxy_tags:
+    - jellyfin
+    - systemd
+    - aws
+    - sns
+    - musicbrainz
+
+dependencies: []

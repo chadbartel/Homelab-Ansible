@@ -1,0 +1,18 @@
+---
+# Non-secret defaults for the nightly Jellyfin favorites SNS publisher role.
+# Required secrets MUST be supplied via Ansible Vault:
+#   - vault_jellyfin_api_key
+#   - vault_jellyfin_user_id
+#   - vault_homelab_sns_topic_arn
+#   - vault_homelab_sns_aws_access_key_id
+#   - vault_homelab_sns_aws_secret_access_key
+
+jellyfin_favorites_install_dir: /opt/jellyfin-favorites-publisher
+jellyfin_favorites_config_dir: /etc/jellyfin-favorites-publisher
+jellyfin_favorites_system_user: jellyfin-sync
+jellyfin_favorites_system_group: jellyfin-sync
+jellyfin_favorites_python_bin: /usr/bin/python3
+jellyfin_favorites_base_url: "http://127.0.0.1:8096"
+jellyfin_favorites_aws_region: "us-west-2"
+jellyfin_favorites_schedule: "*-*-* 03:15:00"
+jellyfin_favorites_randomized_delay: "5m"
