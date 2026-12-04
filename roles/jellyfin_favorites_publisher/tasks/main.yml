@@ -82,6 +82,14 @@
     - "{{ jellyfin_favorites_install_dir }}/app"
     - "{{ jellyfin_favorites_env_dir }}"
 
+- name: Create persistent state directory for MusicBrainz MBID cache
+  ansible.builtin.file:
+    path: "{{ jellyfin_favorites_state_dir }}"
+    state: directory
+    owner: "{{ jellyfin_favorites_system_user }}"
+    group: "{{ jellyfin_favorites_system_group }}"
+    mode: "0750"
+
 - name: Deploy pinned Python requirements for jellyfin-favorites-publisher
   ansible.builtin.copy:
     src: requirements.txt
@@ -100,6 +108,7 @@
   loop:
     - __init__.py
     - ports.py
+    - resolver.py
     - adapters.py
     - service.py
     - cli.py

@@ -238,7 +238,7 @@ The playbook automatically:
 
 ### Jellyfin Favorites Outbound SNS Publisher (`roles/jellyfin_favorites_publisher`)
 
-Deploys a hardened nightly `systemd` timer (`03:15` local time, `Persistent=true`) running as non-root `jellyfin-sync` inside an isolated virtualenv (`/opt/jellyfin-favorites-publisher/.venv`) that queries local Jellyfin (`http://127.0.0.1:8096`) for favorite audio tracks and publishes their MusicBrainz Recording MBIDs outbound to AWS SNS (`shared-event-bus`) with zero inbound ports opened.
+Deploys a hardened nightly `systemd` timer (`03:15` local time, `Persistent=true`) running as non-root `jellyfin-sync` inside an isolated virtualenv (`/opt/jellyfin-favorites-publisher/.venv`) that queries local Jellyfin (`http://127.0.0.1:8096`) using `Authorization: MediaBrowser Token="..."`, resolves missing track-level MusicBrainz Recording MBIDs automatically via Jellyfin album `MusicBrainzAlbum` IDs + MusicBrainz `/ws/2/` (persisted in `/var/lib/jellyfin-favorites-publisher/mbid_cache.sqlite3` so subsequent nightly runs resolve cached favorites in <1s), and publishes the MBID snapshot outbound to AWS SNS (`shared-event-bus`) with zero inbound ports opened.
 
 #### Required Ansible Vault Variables (`vault.yml`)
 
@@ -246,23 +246,27 @@ Add these five keys via `ansible-vault edit vault.yml` (never commit plaintext s
 
 | Vault Variable | Description |
 | --- | --- |
-| `vault_jellyfin_api_key` | Local Jellyfin API key (`X-Emby-Token`) for querying favorite audio items |
+| `vault_jellyfin_api_key` | Local Jellyfin API key (`Authorization: MediaBrowser Token="..."`, or fallback `vault_jellyfin_api_token`) |
 | `vault_jellyfin_user_id` | Target Jellyfin User ID |
 | `vault_homelab_sns_topic_arn` | AWS SNS topic ARN for `shared-event-bus` |
 | `vault_homelab_sns_aws_access_key_id` | IAM Access Key ID for `homelab-sns-publisher` (`sns:Publish`-only) |
 | `vault_homelab_sns_aws_secret_access_key` | IAM Secret Access Key for `homelab-sns-publisher` |
 
-#### Standalone Scoped Deployment
+#### Standalone Scoped Deployment (from local workstation)
 
 ```bash
 # Fails fast naming any missing vault keys (never prints secret values)
 ansible-playbook main.yml -i inventory.yml --tags jellyfin-favorites-publisher
 ```
 
-#### Manual Verification on `monolith`
+#### Manual Verification (SSH into `monolith` first)
 
 ```bash
-# Dry-run: query local Jellyfin and validate payload size without calling AWS SNS
+# Connect to monolith — do NOT run these commands on your local workstation
+ssh monolith
+
+# Dry-run: query local Jellyfin, warm/read the local SQLite MBID cache, and validate payload size without calling AWS SNS
+# (First cold-cache run resolves uncached albums/tracks at MusicBrainz's 1 req/s limit; add --max-lookups 20 for a quick smoke test)
 sudo -u jellyfin-sync bash -c 'set -a && source /etc/jellyfin-favorites-publisher/env && set +a && cd /opt/jellyfin-favorites-publisher && /opt/jellyfin-favorites-publisher/.venv/bin/python -m app.cli --dry-run'
 
 # Trigger a live oneshot publish via systemd and inspect journal logs
