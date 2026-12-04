@@ -255,7 +255,11 @@ Add these five keys via `ansible-vault edit vault.yml` (never commit plaintext s
 #### Standalone Scoped Deployment
 
 ```bash
+# Default deploy (warns and skips env/timer activation if vault keys are not yet added)
 ansible-playbook main.yml -i inventory.yml --tags jellyfin-favorites-publisher
+
+# Strict deploy (fail fast naming any missing vault variables)
+ansible-playbook main.yml -i inventory.yml --tags jellyfin-favorites-publisher -e jellyfin_favorites_require_vault=true
 ```
 
 #### Manual Verification on `monolith`
