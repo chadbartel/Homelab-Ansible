@@ -251,10 +251,62 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     assert "SNS_TOPIC_ARN=arn:aws:sns:us-west-2:111122223333:shared-event-bus" in rendered_env
 
     tasks = yaml.safe_load((ROLE_ROOT / "tasks" / "main.yml").read_text(encoding="utf-8"))
+    detect_task = next(
+        t for t in tasks if "detect missing Ansible Vault variable names" in t.get("name", "")
+    )
+    assert detect_task["no_log"] is True
+
+    warn_task = next(
+        t for t in tasks if "Warn when Jellyfin favorites publisher vault" in t.get("name", "")
+    )
+    assert warn_task.get("no_log") is not True
+
+    fail_task = next(
+        t for t in tasks if "Fail fast if required Ansible Vault variables" in t.get("name", "")
+    )
+    assert fail_task.get("no_log") is not True
+
     env_task = next(t for t in tasks if t.get("ansible.builtin.template", {}).get("src") == "env.j2")
     assert env_task["no_log"] is True
     assert env_task["ansible.builtin.template"]["owner"] == "root"
     assert env_task["ansible.builtin.template"]["mode"] == "0640"
+    assert env_task["when"] == "jellyfin_favorites_missing_vault_vars | length == 0"
+
+    timer_task = next(
+        t
+        for t in tasks
+        if t.get("ansible.builtin.systemd_service", {}).get("name")
+        == "jellyfin-favorites-publisher.timer"
+    )
+    assert timer_task["when"] == "jellyfin_favorites_missing_vault_vars | length == 0"
+
+    # Evaluate the exact missing-var Jinja expression across missing, fallback, and complete cases.
+    jinja_env = jinja2.Environment()
+    missing_expr = detect_task["ansible.builtin.set_fact"]["jellyfin_favorites_missing_vault_vars"]
+    effective_key_expr = detect_task["ansible.builtin.set_fact"][
+        "jellyfin_favorites_effective_api_key"
+    ]
+
+    # Case 1: Only vault_jellyfin_api_token present -> API key resolved, remaining 4 reported.
+    rendered_missing = jinja_env.from_string(missing_expr).render(
+        vault_jellyfin_api_token="existing-token-secret",
+    )
+    assert "existing-token-secret" not in rendered_missing
+    assert "vault_jellyfin_api_key" not in rendered_missing
+    assert "vault_jellyfin_user_id" in rendered_missing
+    assert "vault_homelab_sns_topic_arn" in rendered_missing
+    assert "vault_homelab_sns_aws_access_key_id" in rendered_missing
+    assert "vault_homelab_sns_aws_secret_access_key" in rendered_missing
+    assert (
+        jinja_env.from_string(effective_key_expr)
+        .render(vault_jellyfin_api_token="existing-token-secret")
+        .strip()
+        == "existing-token-secret"
+    )
+
+    # Case 2: All 5 vault keys present -> empty missing list.
+    rendered_complete = jinja_env.from_string(missing_expr).render(**env_ctx)
+    assert rendered_complete.strip() == "[]"
 
     assert Path(ROLE_ROOT / "files" / "requirements.txt").is_file()
 

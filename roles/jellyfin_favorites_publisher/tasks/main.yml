@@ -63,21 +63,64 @@
     virtualenv_command: "{{ jellyfin_favorites_python_bin }} -m venv"
     state: present
 
-- name: Ensure required Ansible Vault variables are defined for env file rendering
-  ansible.builtin.assert:
-    that:
-      - vault_jellyfin_api_key is defined and (vault_jellyfin_api_key | string | trim | length > 0)
-      - vault_jellyfin_user_id is defined and (vault_jellyfin_user_id | string | trim | length > 0)
-      - vault_homelab_sns_topic_arn is defined and (vault_homelab_sns_topic_arn | string | trim | length > 0)
-      - vault_homelab_sns_aws_access_key_id is defined and (vault_homelab_sns_aws_access_key_id | string | trim | length > 0)
-      - vault_homelab_sns_aws_secret_access_key is defined and (vault_homelab_sns_aws_secret_access_key | string | trim | length > 0)
-    fail_msg: >-
-      One or more required Ansible Vault variables are missing (vault_jellyfin_api_key,
-      vault_jellyfin_user_id, vault_homelab_sns_topic_arn,
-      vault_homelab_sns_aws_access_key_id, vault_homelab_sns_aws_secret_access_key).
-      Add them to vault.yml (see SECRETS_TODO.md and README.md).
-    quiet: true
+- name: Resolve Jellyfin API key and detect missing Ansible Vault variable names
+  ansible.builtin.set_fact:
+    jellyfin_favorites_effective_api_key: >-
+      {{
+        vault_jellyfin_api_key
+        if (vault_jellyfin_api_key is defined and (vault_jellyfin_api_key | string | trim | length > 0))
+        else (
+          vault_jellyfin_api_token
+          if (vault_jellyfin_api_token is defined and (vault_jellyfin_api_token | string | trim | length > 0))
+          else ''
+        )
+      }}
+    jellyfin_favorites_missing_vault_vars: >-
+      {{
+        (
+          (['vault_jellyfin_api_key (or vault_jellyfin_api_token)']
+            if (
+              (vault_jellyfin_api_key is not defined or (vault_jellyfin_api_key | string | trim | length == 0))
+              and (vault_jellyfin_api_token is not defined or (vault_jellyfin_api_token | string | trim | length == 0))
+            )
+            else [])
+          + (['vault_jellyfin_user_id']
+            if (vault_jellyfin_user_id is not defined or (vault_jellyfin_user_id | string | trim | length == 0))
+            else [])
+          + (['vault_homelab_sns_topic_arn']
+            if (vault_homelab_sns_topic_arn is not defined or (vault_homelab_sns_topic_arn | string | trim | length == 0))
+            else [])
+          + (['vault_homelab_sns_aws_access_key_id']
+            if (vault_homelab_sns_aws_access_key_id is not defined or (vault_homelab_sns_aws_access_key_id | string | trim | length == 0))
+            else [])
+          + (['vault_homelab_sns_aws_secret_access_key']
+            if (vault_homelab_sns_aws_secret_access_key is not defined or (vault_homelab_sns_aws_secret_access_key | string | trim | length == 0))
+            else [])
+        )
+      }}
   no_log: true
+
+- name: Fail fast if required Ansible Vault variables are missing in strict mode
+  ansible.builtin.fail:
+    msg: >-
+      Missing required Ansible Vault variable(s) for jellyfin_favorites_publisher:
+      {{ jellyfin_favorites_missing_vault_vars | join(', ') }}.
+      Add them via `ansible-vault edit vault.yml` (see SECRETS_TODO.md and README.md).
+  when:
+    - jellyfin_favorites_missing_vault_vars | length > 0
+    - jellyfin_favorites_require_vault | bool
+
+- name: Warn when Jellyfin favorites publisher vault variables are not yet configured
+  ansible.builtin.debug:
+    msg: >-
+      Skipping /etc/jellyfin-favorites-publisher/env and timer activation because the
+      following Ansible Vault variable(s) are not yet set in vault.yml:
+      {{ jellyfin_favorites_missing_vault_vars | join(', ') }}.
+      Add them via `ansible-vault edit vault.yml`, then run
+      `ansible-playbook main.yml -i inventory.yml --tags jellyfin-favorites-publisher`.
+  when:
+    - jellyfin_favorites_missing_vault_vars | length > 0
+    - not (jellyfin_favorites_require_vault | bool)
 
 - name: Render restricted environment file for jellyfin-favorites-publisher
   ansible.builtin.template:
@@ -86,6 +129,7 @@
     owner: root
     group: "{{ jellyfin_favorites_system_group }}"
     mode: "0640"
+  when: jellyfin_favorites_missing_vault_vars | length == 0
   no_log: true
 
 - name: Deploy systemd oneshot service unit for jellyfin-favorites-publisher
@@ -106,7 +150,7 @@
     mode: "0644"
   notify: Reload systemd daemon for jellyfin favorites publisher
 
-- name: Flush systemd reload handler before enabling timer
+- name: Flush systemd reload handler before managing timer
   ansible.builtin.meta: flush_handlers
 
 - name: Enable and start jellyfin-favorites-publisher nightly systemd timer
@@ -115,3 +159,4 @@
     daemon_reload: true
     enabled: true
     state: started
+  when: jellyfin_favorites_missing_vault_vars | length == 0
