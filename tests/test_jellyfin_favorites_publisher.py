@@ -210,13 +210,20 @@ def test_cli_dry_run_skips_sns_publish_and_prints_summary(
 
 
 def test_ansible_role_templates_and_security_guardrails() -> None:
-    """Verify systemd hardening, env permissions/no_log, and vault variable wiring."""
+    """Verify single-source env paths, fail-fast vault assert, systemd hardening, and tagging."""
     defaults = yaml.safe_load((ROLE_ROOT / "defaults" / "main.yml").read_text(encoding="utf-8"))
     assert defaults["jellyfin_favorites_install_dir"] == "/opt/jellyfin-favorites-publisher"
+    assert defaults["jellyfin_favorites_env_dir"] == "/etc/jellyfin-favorites-publisher"
+    assert defaults["jellyfin_favorites_env_file"] == "{{ jellyfin_favorites_env_dir }}/env"
     assert defaults["jellyfin_favorites_base_url"] == "http://127.0.0.1:8096"
     assert defaults["jellyfin_favorites_aws_region"] == "us-west-2"
     assert defaults["jellyfin_favorites_schedule"] == "*-*-* 03:15:00"
     assert defaults["jellyfin_favorites_randomized_delay"] == "5m"
+
+    resolved_defaults = {
+        **defaults,
+        "jellyfin_favorites_env_file": f"{defaults['jellyfin_favorites_env_dir']}/env",
+    }
 
     def render(template_name: str, ctx: dict[str, Any]) -> str:
         env = jinja2.Environment(
@@ -225,7 +232,12 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
         )
         return env.get_template(template_name).render(**ctx)
 
-    service_unit = render("jellyfin-favorites-publisher.service.j2", defaults)
+    service_template_raw = (
+        ROLE_ROOT / "templates" / "jellyfin-favorites-publisher.service.j2"
+    ).read_text(encoding="utf-8")
+    assert "EnvironmentFile={{ jellyfin_favorites_env_file }}" in service_template_raw
+
+    service_unit = render("jellyfin-favorites-publisher.service.j2", resolved_defaults)
     assert "Type=oneshot" in service_unit
     assert "User=jellyfin-sync" in service_unit
     assert "EnvironmentFile=/etc/jellyfin-favorites-publisher/env" in service_unit
@@ -233,13 +245,13 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     assert "PrivateTmp=yes" in service_unit
     assert "ProtectSystem=strict" in service_unit
 
-    timer_unit = render("jellyfin-favorites-publisher.timer.j2", defaults)
+    timer_unit = render("jellyfin-favorites-publisher.timer.j2", resolved_defaults)
     assert "OnCalendar=*-*-* 03:15:00" in timer_unit
     assert "RandomizedDelaySec=5m" in timer_unit
     assert "Persistent=true" in timer_unit
 
     env_ctx = {
-        **defaults,
+        **resolved_defaults,
         "vault_jellyfin_api_key": "dummy-key",
         "vault_jellyfin_user_id": "dummy-user",
         "vault_homelab_sns_topic_arn": "arn:aws:sns:us-west-2:111122223333:shared-event-bus",
@@ -251,26 +263,33 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     assert "SNS_TOPIC_ARN=arn:aws:sns:us-west-2:111122223333:shared-event-bus" in rendered_env
 
     tasks = yaml.safe_load((ROLE_ROOT / "tasks" / "main.yml").read_text(encoding="utf-8"))
-    detect_task = next(
-        t for t in tasks if "detect missing Ansible Vault variable names" in t.get("name", "")
-    )
+
+    # First two tasks must fail fast on missing vault keys before modifying host state.
+    detect_task = tasks[0]
+    assert "detect missing Ansible Vault variable names" in detect_task["name"]
     assert detect_task["no_log"] is True
 
-    warn_task = next(
-        t for t in tasks if "Warn when Jellyfin favorites publisher vault" in t.get("name", "")
-    )
-    assert warn_task.get("no_log") is not True
+    assert_task = tasks[1]
+    assert "ansible.builtin.assert" in assert_task
+    assert assert_task["ansible.builtin.assert"]["quiet"] is True
+    assert assert_task.get("no_log") is not True
+    assert "jellyfin_favorites_missing_vault_vars" in assert_task["ansible.builtin.assert"][
+        "fail_msg"
+    ]
 
-    fail_task = next(
-        t for t in tasks if "Fail fast if required Ansible Vault variables" in t.get("name", "")
-    )
-    assert fail_task.get("no_log") is not True
+    # Env directory created with 0750 root:jellyfin-sync before templating env file.
+    dir_task = next(t for t in tasks if "ansible.builtin.file" in t)
+    assert "{{ jellyfin_favorites_env_dir }}" in dir_task["loop"]
+    assert dir_task["ansible.builtin.file"]["mode"] == "0750"
+    assert dir_task["ansible.builtin.file"]["owner"] == "root"
 
+    # Env file template uses single-source path, 0640, no_log=True, and NO silent when: skip.
     env_task = next(t for t in tasks if t.get("ansible.builtin.template", {}).get("src") == "env.j2")
     assert env_task["no_log"] is True
+    assert env_task["ansible.builtin.template"]["dest"] == "{{ jellyfin_favorites_env_file }}"
     assert env_task["ansible.builtin.template"]["owner"] == "root"
     assert env_task["ansible.builtin.template"]["mode"] == "0640"
-    assert env_task["when"] == "jellyfin_favorites_missing_vault_vars | length == 0"
+    assert "when" not in env_task
 
     timer_task = next(
         t
@@ -278,7 +297,7 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
         if t.get("ansible.builtin.systemd_service", {}).get("name")
         == "jellyfin-favorites-publisher.timer"
     )
-    assert timer_task["when"] == "jellyfin_favorites_missing_vault_vars | length == 0"
+    assert "when" not in timer_task
 
     # Evaluate the exact missing-var Jinja expression across missing, fallback, and complete cases.
     jinja_env = jinja2.Environment()
@@ -310,17 +329,13 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
 
     assert Path(ROLE_ROOT / "files" / "requirements.txt").is_file()
 
-    # Verify main.yml parses cleanly and wires jellyfin_favorites_publisher with dedicated tag.
+    # Verify main.yml parses cleanly and statically imports jellyfin_favorites_publisher with tag.
     main_plays = yaml.safe_load((REPO_ROOT / "main.yml").read_text(encoding="utf-8"))
     deploy_play = main_plays[1]
     assert deploy_play["hosts"] == "monolith"
     publisher_task = next(
         t
         for t in deploy_play["tasks"]
-        if t.get("ansible.builtin.include_role", {}).get("name") == "jellyfin_favorites_publisher"
+        if t.get("ansible.builtin.import_role", {}).get("name") == "jellyfin_favorites_publisher"
     )
     assert "jellyfin-favorites-publisher" in publisher_task["tags"]
-    assert (
-        "jellyfin-favorites-publisher"
-        in publisher_task["ansible.builtin.include_role"]["apply"]["tags"]
-    )

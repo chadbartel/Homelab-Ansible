@@ -238,10 +238,8 @@
       tags: ["deploy", "trading_lab"]
 
     - name: Deploy nightly Jellyfin favorites outbound SNS publisher timer
-      ansible.builtin.include_role:
+      ansible.builtin.import_role:
         name: jellyfin_favorites_publisher
-        apply:
-          tags: ["deploy", "jellyfin-favorites-publisher"]
       tags: ["deploy", "jellyfin-favorites-publisher"]
 
     - name: Run post-setup configuration for all services
