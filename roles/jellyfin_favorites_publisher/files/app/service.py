@@ -30,5 +30,10 @@ class FavoritesPublisherService:
                 skipped_unmapped_count=snapshot.skipped_unmapped_count,
                 message_id=None,
                 dry_run=True,
+                resolved_from_tag_count=snapshot.resolved_from_tag_count,
+                resolved_from_cache_count=snapshot.resolved_from_cache_count,
+                resolved_from_musicbrainz_count=snapshot.resolved_from_musicbrainz_count,
+                musicbrainz_requests_count=snapshot.musicbrainz_requests_count,
+                deferred_lookup_count=snapshot.deferred_lookup_count,
             )
         return self._publisher_port.publish(snapshot)

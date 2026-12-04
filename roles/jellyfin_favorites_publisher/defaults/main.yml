@@ -10,6 +10,11 @@
 jellyfin_favorites_install_dir: /opt/jellyfin-favorites-publisher
 jellyfin_favorites_env_dir: /etc/jellyfin-favorites-publisher
 jellyfin_favorites_env_file: "{{ jellyfin_favorites_env_dir }}/env"
+jellyfin_favorites_state_dir: /var/lib/jellyfin-favorites-publisher
+jellyfin_favorites_mbid_cache_path: "{{ jellyfin_favorites_state_dir }}/mbid_cache.sqlite3"
+jellyfin_favorites_mbid_resolver_enabled: true
+jellyfin_favorites_mbid_max_lookups_per_run: 150
+jellyfin_favorites_mbid_user_agent: "HomelabJellyfinFavoritesPublisher/1.0 (https://github.com/chadbartel/Homelab-Ansible)"
 jellyfin_favorites_system_user: jellyfin-sync
 jellyfin_favorites_system_group: jellyfin-sync
 jellyfin_favorites_python_bin: /usr/bin/python3

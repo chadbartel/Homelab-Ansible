@@ -24,9 +24,14 @@ from app.adapters import (
 from app.cli import main
 from app.ports import (
     FavoritesSnapshot,
+    FavoriteTrack,
     JellyfinFavoritesPort,
     PayloadTooLargeError,
     SnapshotPublisherPort,
+)
+from app.resolver import (
+    MusicBrainzMbidResolverAdapter,
+    SqliteMbidCacheAdapter,
 )
 from app.service import FavoritesPublisherService
 
@@ -76,9 +81,271 @@ def test_http_jellyfin_adapter_extracts_dedupes_and_counts_unmapped_tracks(
     assert req.url.params["Filters"] == "IsFavorite"
     assert req.url.params["IncludeItemTypes"] == "Audio"
     assert req.url.params["Fields"] == "ProviderIds"
-    assert req.headers["X-Emby-Token"] == DUMMY_JELLYFIN_API_KEY
+    assert req.headers["Authorization"] == f'MediaBrowser Token="{DUMMY_JELLYFIN_API_KEY}"'
+    assert "X-Emby-Token" not in req.headers
     assert "3 skipped" in caplog.text
     assert DUMMY_JELLYFIN_API_KEY not in caplog.text
+
+
+def test_resolver_resolves_via_release_and_search_caches_in_sqlite_and_handles_503(
+    tmp_path: Path,
+) -> None:
+    """Release-first + search fallback resolves tracks, retries 503, and caches across runs."""
+    release_mbid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    rec_mbid_1 = "11111111-1111-4111-8111-111111111111"
+    rec_mbid_2 = "22222222-2222-4222-8222-222222222222"
+    rec_mbid_3 = "33333333-3333-4333-8333-333333333333"
+
+    jf_requests: list[httpx.Request] = []
+
+    def jf_handler(request: httpx.Request) -> httpx.Response:
+        jf_requests.append(request)
+        if "Ids" in request.url.params:
+            return httpx.Response(
+                200,
+                json={
+                    "Items": [
+                        {
+                            "Id": "alb-1",
+                            "ProviderIds": {"MusicBrainzAlbum": release_mbid},
+                        },
+                        {
+                            "Id": "alb-2",
+                            "ProviderIds": {},
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "Items": [
+                    {
+                        "Id": "jf-track-1",
+                        "Name": "Track Alpha",
+                        "Artists": ["The Testers"],
+                        "Album": "Alpha Album",
+                        "AlbumId": "alb-1",
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": 1,
+                        "RunTimeTicks": 2_000_000_000,
+                        "ProviderIds": {},
+                    },
+                    {
+                        "Id": "jf-track-2",
+                        "Name": "Track Beta (2020 Remaster)",
+                        "Artists": ["The Testers"],
+                        "Album": "Alpha Album",
+                        "AlbumId": "alb-1",
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": 2,
+                        "RunTimeTicks": 2_400_000_000,
+                        "ProviderIds": {},
+                    },
+                    {
+                        "Id": "jf-track-3",
+                        "Name": "Standalone Hit (Deluxe Edition)",
+                        "Artists": ["Solo Artist"],
+                        "Album": "Greatest Hits",
+                        "AlbumId": "alb-2",
+                        "RunTimeTicks": 1_800_000_000,
+                        "ProviderIds": {},
+                    },
+                    {
+                        "Id": "jf-track-4",
+                        "Name": "Unmatched Demo Recording",
+                        "Artists": ["Unknown Band"],
+                        "Album": "Bootleg",
+                        "AlbumId": "alb-2",
+                        "ProviderIds": {},
+                    },
+                ]
+            },
+        )
+
+    mb_calls: list[str] = []
+    release_attempts = {"count": 0}
+
+    def mb_handler(request: httpx.Request) -> httpx.Response:
+        mb_calls.append(f"{request.url.path}?{request.url.query.decode()}")
+        assert "HomelabJellyfinFavoritesPublisher" in request.headers["User-Agent"]
+
+        if request.url.path == f"/ws/2/release/{release_mbid}":
+            release_attempts["count"] += 1
+            if release_attempts["count"] == 1:
+                # Simulate transient MusicBrainz rate-limit 503 on first try
+                return httpx.Response(503, headers={"Retry-After": "1"})
+            return httpx.Response(
+                200,
+                json={
+                    "id": release_mbid,
+                    "media": [
+                        {
+                            "position": 1,
+                            "tracks": [
+                                {
+                                    "position": 1,
+                                    "title": "Track Alpha",
+                                    "length": 200_000,
+                                    "recording": {
+                                        "id": rec_mbid_1,
+                                        "title": "Track Alpha",
+                                        "length": 200_000,
+                                    },
+                                },
+                                {
+                                    "position": 2,
+                                    "title": "Track Beta",
+                                    "length": 240_000,
+                                    "recording": {
+                                        "id": rec_mbid_2,
+                                        "title": "Track Beta",
+                                        "length": 240_000,
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                },
+            )
+
+        if request.url.path == "/ws/2/recording":
+            query = request.url.params.get("query", "").lower()
+            if "standalone hit" in query and "deluxe" not in query:
+                return httpx.Response(
+                    200,
+                    json={
+                        "recordings": [
+                            {
+                                "id": rec_mbid_3,
+                                "score": 98,
+                                "title": "Standalone Hit",
+                                "length": 180_500,
+                                "artist-credit": [{"name": "Solo Artist"}],
+                                "releases": [{"title": "Greatest Hits"}],
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"recordings": []})
+
+        return httpx.Response(404)
+
+    cache_path = tmp_path / "mbid_cache.sqlite3"
+    cache = SqliteMbidCacheAdapter(cache_path)
+    try:
+        clock = {"now": 1_700_000_000, "mono": 0.0}
+
+        def fake_sleep(seconds: float) -> None:
+            clock["mono"] += seconds
+
+        resolver = MusicBrainzMbidResolverAdapter(
+            cache=cache,
+            transport=httpx.MockTransport(mb_handler),
+            sleep_fn=fake_sleep,
+            monotonic_fn=lambda: clock["mono"],
+            now_epoch_fn=lambda: clock["now"],
+            min_request_interval_seconds=0.0,
+            base_backoff_seconds=0.1,
+        )
+        jf_adapter = HttpJellyfinFavoritesAdapter(
+            base_url="http://127.0.0.1:8096",
+            user_id=DUMMY_JELLYFIN_USER_ID,
+            api_key=DUMMY_JELLYFIN_API_KEY,
+            transport=httpx.MockTransport(jf_handler),
+            mbid_resolver=resolver,
+        )
+
+        # Run 1 (cold cache): release fetched once (with 1 retry on 503) resolving 2 tracks,
+        # recording search resolves track 3 (via stripped title fallback), track 4 negative-cached.
+        snap1 = jf_adapter.fetch_favorites()
+        assert snap1.recording_mbids == (rec_mbid_1, rec_mbid_2, rec_mbid_3)
+        assert snap1.total_jellyfin_favorites == 4
+        assert snap1.skipped_unmapped_count == 1
+        assert snap1.resolved_from_musicbrainz_count == 3
+        assert snap1.resolved_from_cache_count == 0
+        assert snap1.deferred_lookup_count == 0
+        assert snap1.musicbrainz_requests_count == len(mb_calls)
+        assert release_attempts["count"] == 2
+        assert all(
+            r.headers["Authorization"] == f'MediaBrowser Token="{DUMMY_JELLYFIN_API_KEY}"'
+            for r in jf_requests
+        )
+
+        # Run 2 (warm cache): 0 MusicBrainz HTTP requests; all 3 hits + 1 negative miss cached!
+        mb_calls.clear()
+        snap2 = jf_adapter.fetch_favorites()
+        assert snap2.recording_mbids == (rec_mbid_1, rec_mbid_2, rec_mbid_3)
+        assert snap2.total_jellyfin_favorites == 4
+        assert snap2.skipped_unmapped_count == 1
+        assert snap2.resolved_from_cache_count == 3
+        assert snap2.resolved_from_musicbrainz_count == 0
+        assert snap2.musicbrainz_requests_count == 0
+        assert mb_calls == []
+    finally:
+        cache.close()
+
+
+def test_resolver_does_not_negative_cache_transient_errors_or_budget_deferrals(
+    tmp_path: Path,
+) -> None:
+    """Transient 503 errors and max_lookups_per_run deferrals must be retried on next run."""
+    rec_mbid = "44444444-4444-4444-8444-444444444444"
+    cache = SqliteMbidCacheAdapter(tmp_path / "cache.sqlite3")
+    try:
+        tracks = (
+            FavoriteTrack(item_id="t1", title="Song One", artist="Artist A"),
+            FavoriteTrack(item_id="t2", title="Song Two", artist="Artist B"),
+        )
+
+        # Run 1: MusicBrainz returns persistent 503 -> both deferred, NOT negative-cached
+        resolver_down = MusicBrainzMbidResolverAdapter(
+            cache=cache,
+            transport=httpx.MockTransport(lambda _req: httpx.Response(503)),
+            sleep_fn=lambda _s: None,
+            min_request_interval_seconds=0.0,
+            max_retries=1,
+            base_backoff_seconds=0.1,
+            now_epoch_fn=lambda: 1_700_000_000,
+        )
+        snap_down = resolver_down.resolve(tracks)
+        assert snap_down.recording_mbids == ()
+        assert snap_down.deferred_lookup_count == 2
+        assert snap_down.skipped_unmapped_count == 2
+
+        # Run 2: MusicBrainz recovers, budget=1 -> resolves t1, defers t2 (not negative-cached)
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            if "Song One" in request.url.params.get("query", ""):
+                return httpx.Response(
+                    200,
+                    json={
+                        "recordings": [
+                            {
+                                "id": rec_mbid,
+                                "score": 100,
+                                "title": "Song One",
+                                "artist-credit": [{"name": "Artist A"}],
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"recordings": []})
+
+        resolver_budget = MusicBrainzMbidResolverAdapter(
+            cache=cache,
+            transport=httpx.MockTransport(ok_handler),
+            sleep_fn=lambda _s: None,
+            min_request_interval_seconds=0.0,
+            max_lookups_per_run=1,
+            now_epoch_fn=lambda: 1_700_000_010,
+        )
+        snap_partial = resolver_budget.resolve(tracks)
+        assert snap_partial.recording_mbids == (rec_mbid,)
+        assert snap_partial.resolved_from_musicbrainz_count == 1
+        assert snap_partial.deferred_lookup_count == 1
+        assert snap_partial.musicbrainz_requests_count == 1
+    finally:
+        cache.close()
 
 
 def test_sns_publisher_emits_exact_event_contract_and_message_attributes(
@@ -215,6 +482,13 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     assert defaults["jellyfin_favorites_install_dir"] == "/opt/jellyfin-favorites-publisher"
     assert defaults["jellyfin_favorites_env_dir"] == "/etc/jellyfin-favorites-publisher"
     assert defaults["jellyfin_favorites_env_file"] == "{{ jellyfin_favorites_env_dir }}/env"
+    assert defaults["jellyfin_favorites_state_dir"] == "/var/lib/jellyfin-favorites-publisher"
+    assert (
+        defaults["jellyfin_favorites_mbid_cache_path"]
+        == "{{ jellyfin_favorites_state_dir }}/mbid_cache.sqlite3"
+    )
+    assert defaults["jellyfin_favorites_mbid_resolver_enabled"] is True
+    assert defaults["jellyfin_favorites_mbid_max_lookups_per_run"] == 150
     assert defaults["jellyfin_favorites_base_url"] == "http://127.0.0.1:8096"
     assert defaults["jellyfin_favorites_aws_region"] == "us-west-2"
     assert defaults["jellyfin_favorites_schedule"] == "*-*-* 03:15:00"
@@ -223,6 +497,9 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     resolved_defaults = {
         **defaults,
         "jellyfin_favorites_env_file": f"{defaults['jellyfin_favorites_env_dir']}/env",
+        "jellyfin_favorites_mbid_cache_path": (
+            f"{defaults['jellyfin_favorites_state_dir']}/mbid_cache.sqlite3"
+        ),
     }
 
     def render(template_name: str, ctx: dict[str, Any]) -> str:
@@ -230,6 +507,7 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
             loader=jinja2.FileSystemLoader(str(ROLE_ROOT / "templates")),
             keep_trailing_newline=True,
         )
+        env.filters["bool"] = bool
         return env.get_template(template_name).render(**ctx)
 
     service_template_raw = (
@@ -241,6 +519,9 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     assert "Type=oneshot" in service_unit
     assert "User=jellyfin-sync" in service_unit
     assert "EnvironmentFile=/etc/jellyfin-favorites-publisher/env" in service_unit
+    assert "StateDirectory=jellyfin-favorites-publisher" in service_unit
+    assert "StateDirectoryMode=0750" in service_unit
+    assert "TimeoutStartSec=30min" in service_unit
     assert "NoNewPrivileges=yes" in service_unit
     assert "PrivateTmp=yes" in service_unit
     assert "ProtectSystem=strict" in service_unit
@@ -261,6 +542,9 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     rendered_env = render("env.j2", env_ctx)
     assert "JELLYFIN_BASE_URL=http://127.0.0.1:8096" in rendered_env
     assert "SNS_TOPIC_ARN=arn:aws:sns:us-west-2:111122223333:shared-event-bus" in rendered_env
+    assert "MBID_CACHE_PATH=/var/lib/jellyfin-favorites-publisher/mbid_cache.sqlite3" in rendered_env
+    assert "MBID_RESOLVER_ENABLED=true" in rendered_env
+    assert 'MUSICBRAINZ_USER_AGENT="' in rendered_env
 
     tasks = yaml.safe_load((ROLE_ROOT / "tasks" / "main.yml").read_text(encoding="utf-8"))
 
@@ -278,10 +562,25 @@ def test_ansible_role_templates_and_security_guardrails() -> None:
     ]
 
     # Env directory created with 0750 root:jellyfin-sync before templating env file.
-    dir_task = next(t for t in tasks if "ansible.builtin.file" in t)
+    dir_task = next(
+        t for t in tasks if "ansible.builtin.file" in t and "loop" in t
+    )
     assert "{{ jellyfin_favorites_env_dir }}" in dir_task["loop"]
     assert dir_task["ansible.builtin.file"]["mode"] == "0750"
     assert dir_task["ansible.builtin.file"]["owner"] == "root"
+
+    state_dir_task = next(
+        t
+        for t in tasks
+        if t.get("ansible.builtin.file", {}).get("path") == "{{ jellyfin_favorites_state_dir }}"
+    )
+    assert state_dir_task["ansible.builtin.file"]["owner"] == "{{ jellyfin_favorites_system_user }}"
+    assert state_dir_task["ansible.builtin.file"]["mode"] == "0750"
+
+    copy_modules_task = next(
+        t for t in tasks if "SOLID Python publisher application modules" in t["name"]
+    )
+    assert "resolver.py" in copy_modules_task["loop"]
 
     # Env file template uses single-source path, 0640, no_log=True, and NO silent when: skip.
     env_task = next(t for t in tasks if t.get("ansible.builtin.template", {}).get("src") == "env.j2")

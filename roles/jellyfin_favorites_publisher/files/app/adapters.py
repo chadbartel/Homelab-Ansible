@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import urllib.parse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import boto3
 import httpx
@@ -17,11 +17,14 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from app.ports import (
     FavoritesSnapshot,
+    FavoriteTrack,
     JellyfinFavoritesError,
     PayloadTooLargeError,
     PublishResult,
+    RecordingMbidResolverPort,
     SnapshotPublishError,
 )
+from app.resolver import normalize_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -30,19 +33,26 @@ EVENT_SOURCE = "homelab.monolith.jellyfin"
 EVENT_SCHEMA_VERSION = "1.0"
 MAX_SNS_PAYLOAD_BYTES = 245_000
 DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
+ALBUM_BATCH_SIZE = 100
+TICKS_PER_MILLISECOND = 10_000
 
 
-def normalize_uuid(raw_value: object) -> str | None:
-    """Return canonical lowercase UUID string, or None when input is not a valid UUID."""
-    if not isinstance(raw_value, str):
-        return None
-    cleaned = raw_value.strip()
-    if not cleaned:
-        return None
-    try:
-        return str(UUID(cleaned)).lower()
-    except ValueError:
-        return None
+def _extract_primary_artist(item: Mapping[str, Any]) -> str:
+    artists = item.get("Artists")
+    if isinstance(artists, list):
+        for entry in artists:
+            if isinstance(entry, str) and entry.strip():
+                return entry.strip()
+    album_artist = item.get("AlbumArtist")
+    if isinstance(album_artist, str) and album_artist.strip():
+        return album_artist.strip()
+    return ""
+
+
+def _positive_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
 
 
 class HttpJellyfinFavoritesAdapter:
@@ -57,6 +67,7 @@ class HttpJellyfinFavoritesAdapter:
         timeout_seconds: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
         http_client: httpx.Client | None = None,
         transport: httpx.BaseTransport | None = None,
+        mbid_resolver: RecordingMbidResolverPort | None = None,
     ) -> None:
         cleaned_base = base_url.strip().rstrip("/")
         cleaned_user = user_id.strip()
@@ -76,35 +87,33 @@ class HttpJellyfinFavoritesAdapter:
         self._timeout_seconds = timeout_seconds
         self._external_client = http_client
         self._transport = transport
+        self._mbid_resolver = mbid_resolver
 
-    def _request_items_payload(self) -> Mapping[str, Any]:
-        encoded_user_id = urllib.parse.quote(self._user_id, safe="")
-        url = f"{self._base_url}/Users/{encoded_user_id}/Items"
-        params = {
-            "Recursive": "true",
-            "Filters": "IsFavorite",
-            "IncludeItemTypes": "Audio",
-            "Fields": "ProviderIds",
-        }
-        headers = {
-            "X-Emby-Token": self._api_key,
+    def _auth_headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f'MediaBrowser Token="{self._api_key}"',
             "Accept": "application/json",
         }
 
+    def _items_url(self) -> str:
+        encoded_user_id = urllib.parse.quote(self._user_id, safe="")
+        return f"{self._base_url}/Users/{encoded_user_id}/Items"
+
+    def _get_json(
+        self,
+        client: httpx.Client,
+        *,
+        params: Mapping[str, str],
+    ) -> Mapping[str, Any]:
+        url = self._items_url()
+        headers = self._auth_headers()
         try:
-            if self._external_client is not None:
-                response = self._external_client.get(
-                    url,
-                    params=params,
-                    headers=headers,
-                    timeout=self._timeout_seconds,
-                )
-            else:
-                with httpx.Client(
-                    timeout=self._timeout_seconds,
-                    transport=self._transport,
-                ) as client:
-                    response = client.get(url, params=params, headers=headers)
+            response = client.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=self._timeout_seconds,
+            )
         except httpx.HTTPError as exc:
             raise JellyfinFavoritesError(
                 f"Failed to connect to local Jellyfin API at {self._base_url}."
@@ -128,45 +137,163 @@ class HttpJellyfinFavoritesAdapter:
             )
         return decoded
 
-    def fetch_favorites(self) -> FavoritesSnapshot:
-        """Fetch favorite audio tracks and return sorted deduplicated lowercase UUID MBIDs."""
-        payload = self._request_items_payload()
-        raw_items = payload.get("Items")
-        if not isinstance(raw_items, list):
-            raise JellyfinFavoritesError(
-                "Jellyfin Items API response is missing list field 'Items'."
-            )
+    def _fetch_album_release_mbids(
+        self,
+        client: httpx.Client,
+        album_ids: Sequence[str],
+    ) -> dict[str, str]:
+        """Batch-fetch Jellyfin MusicAlbum ProviderIds to get MusicBrainzAlbum release MBIDs."""
+        release_mbids: dict[str, str] = {}
+        unique_ids = sorted(set(album_ids))
+        for start in range(0, len(unique_ids), ALBUM_BATCH_SIZE):
+            batch = unique_ids[start : start + ALBUM_BATCH_SIZE]
+            try:
+                payload = self._get_json(
+                    client,
+                    params={
+                        "Ids": ",".join(batch),
+                        "Fields": "ProviderIds",
+                    },
+                )
+            except JellyfinFavoritesError as exc:
+                logger.warning(
+                    "Unable to fetch album ProviderIds batch (%d albums): %s",
+                    len(batch),
+                    exc,
+                )
+                continue
+            raw_albums = payload.get("Items")
+            if not isinstance(raw_albums, list):
+                continue
+            for album in raw_albums:
+                if not isinstance(album, Mapping):
+                    continue
+                album_id = str(album.get("Id") or "").strip()
+                provider_ids = album.get("ProviderIds")
+                if not album_id or not isinstance(provider_ids, Mapping):
+                    continue
+                mb_album = normalize_uuid(provider_ids.get("MusicBrainzAlbum"))
+                if mb_album is not None:
+                    release_mbids[album_id] = mb_album
+        return release_mbids
 
-        valid_mbids: set[str] = set()
-        total_favorites = 0
-        skipped_unmapped = 0
-
+    def _parse_tracks(
+        self,
+        raw_items: Sequence[Any],
+        album_release_mbids: Mapping[str, str],
+    ) -> tuple[FavoriteTrack, ...]:
+        tracks: list[FavoriteTrack] = []
         for item in raw_items:
             if not isinstance(item, Mapping):
                 continue
-            total_favorites += 1
             provider_ids = item.get("ProviderIds")
-            if not isinstance(provider_ids, Mapping):
+            direct_mbid = (
+                normalize_uuid(provider_ids.get("MusicBrainzRecording"))
+                if isinstance(provider_ids, Mapping)
+                else None
+            )
+            album_id = str(item.get("AlbumId") or "").strip() or None
+            raw_ticks = item.get("RunTimeTicks")
+            duration_ms = (
+                int(raw_ticks // TICKS_PER_MILLISECOND)
+                if isinstance(raw_ticks, int)
+                and not isinstance(raw_ticks, bool)
+                and raw_ticks > 0
+                else None
+            )
+            tracks.append(
+                FavoriteTrack(
+                    item_id=str(item.get("Id") or "").strip(),
+                    title=str(item.get("Name") or "").strip(),
+                    artist=_extract_primary_artist(item),
+                    album=str(item.get("Album") or "").strip() or None,
+                    album_id=album_id,
+                    album_release_mbid=album_release_mbids.get(album_id) if album_id else None,
+                    disc_number=_positive_int(item.get("ParentIndexNumber")),
+                    track_number=_positive_int(item.get("IndexNumber")),
+                    duration_ms=duration_ms,
+                    direct_recording_mbid=direct_mbid,
+                )
+            )
+        return tuple(tracks)
+
+    def fetch_favorite_tracks(self) -> tuple[FavoriteTrack, ...]:
+        """Fetch favorite audio tracks and enrich unmapped tracks with album release MBIDs."""
+        params = {
+            "Recursive": "true",
+            "Filters": "IsFavorite",
+            "IncludeItemTypes": "Audio",
+            "Fields": "ProviderIds",
+        }
+
+        def _query_with_client(client: httpx.Client) -> tuple[FavoriteTrack, ...]:
+            payload = self._get_json(client, params=params)
+            raw_items = payload.get("Items")
+            if not isinstance(raw_items, list):
+                raise JellyfinFavoritesError(
+                    "Jellyfin Items API response is missing list field 'Items'."
+                )
+
+            album_release_mbids: dict[str, str] = {}
+            if self._mbid_resolver is not None:
+                unmapped_album_ids: list[str] = []
+                for item in raw_items:
+                    if not isinstance(item, Mapping):
+                        continue
+                    provider_ids = item.get("ProviderIds")
+                    direct_mbid = (
+                        normalize_uuid(provider_ids.get("MusicBrainzRecording"))
+                        if isinstance(provider_ids, Mapping)
+                        else None
+                    )
+                    album_id = str(item.get("AlbumId") or "").strip()
+                    if direct_mbid is None and album_id:
+                        unmapped_album_ids.append(album_id)
+                if unmapped_album_ids:
+                    album_release_mbids = self._fetch_album_release_mbids(
+                        client,
+                        unmapped_album_ids,
+                    )
+
+            return self._parse_tracks(raw_items, album_release_mbids)
+
+        if self._external_client is not None:
+            return _query_with_client(self._external_client)
+        with httpx.Client(
+            timeout=self._timeout_seconds,
+            transport=self._transport,
+        ) as client:
+            return _query_with_client(client)
+
+    def fetch_favorites(self) -> FavoritesSnapshot:
+        """Fetch favorite audio tracks and return sorted deduplicated lowercase UUID MBIDs."""
+        tracks = self.fetch_favorite_tracks()
+        if self._mbid_resolver is not None:
+            return self._mbid_resolver.resolve(tracks)
+
+        valid_mbids: set[str] = set()
+        resolved_from_tag = 0
+        skipped_unmapped = 0
+        for track in tracks:
+            if track.direct_recording_mbid is not None:
+                valid_mbids.add(track.direct_recording_mbid)
+                resolved_from_tag += 1
+            else:
                 skipped_unmapped += 1
-                continue
-            canonical_mbid = normalize_uuid(provider_ids.get("MusicBrainzRecording"))
-            if canonical_mbid is None:
-                skipped_unmapped += 1
-                continue
-            valid_mbids.add(canonical_mbid)
 
         sorted_mbids = tuple(sorted(valid_mbids))
         logger.info(
             "Fetched %d Jellyfin favorite audio tracks: %d unique recording MBIDs, "
             "%d skipped due to missing or invalid MusicBrainzRecording IDs.",
-            total_favorites,
+            len(tracks),
             len(sorted_mbids),
             skipped_unmapped,
         )
         return FavoritesSnapshot(
             recording_mbids=sorted_mbids,
-            total_jellyfin_favorites=total_favorites,
+            total_jellyfin_favorites=len(tracks),
             skipped_unmapped_count=skipped_unmapped,
+            resolved_from_tag_count=resolved_from_tag,
         )
 
 
@@ -272,4 +399,9 @@ class SnsSnapshotPublisherAdapter:
             skipped_unmapped_count=snapshot.skipped_unmapped_count,
             message_id=message_id,
             dry_run=False,
+            resolved_from_tag_count=snapshot.resolved_from_tag_count,
+            resolved_from_cache_count=snapshot.resolved_from_cache_count,
+            resolved_from_musicbrainz_count=snapshot.resolved_from_musicbrainz_count,
+            musicbrainz_requests_count=snapshot.musicbrainz_requests_count,
+            deferred_lookup_count=snapshot.deferred_lookup_count,
         )
