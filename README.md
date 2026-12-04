@@ -236,6 +236,40 @@ The playbook automatically:
 - **URL**: `http://your-manager-ip:8181`
 - **Purpose**: Reverse proxy with SSL
 
+### Jellyfin Favorites Outbound SNS Publisher (`roles/jellyfin_favorites_publisher`)
+
+Deploys a hardened nightly `systemd` timer (`03:15` local time, `Persistent=true`) running as non-root `jellyfin-sync` inside an isolated virtualenv (`/opt/jellyfin-favorites-publisher/.venv`) that queries local Jellyfin (`http://127.0.0.1:8096`) for favorite audio tracks and publishes their MusicBrainz Recording MBIDs outbound to AWS SNS (`shared-event-bus`) with zero inbound ports opened.
+
+#### Required Ansible Vault Variables (`vault.yml`)
+
+Add these five keys via `ansible-vault edit vault.yml` (never commit plaintext secrets):
+
+| Vault Variable | Description |
+| --- | --- |
+| `vault_jellyfin_api_key` | Local Jellyfin API key (`X-Emby-Token`) for querying favorite audio items |
+| `vault_jellyfin_user_id` | Target Jellyfin User ID |
+| `vault_homelab_sns_topic_arn` | AWS SNS topic ARN for `shared-event-bus` |
+| `vault_homelab_sns_aws_access_key_id` | IAM Access Key ID for `homelab-sns-publisher` (`sns:Publish`-only) |
+| `vault_homelab_sns_aws_secret_access_key` | IAM Secret Access Key for `homelab-sns-publisher` |
+
+#### Standalone Scoped Deployment
+
+```bash
+ansible-playbook main.yml -i inventory.yml --tags jellyfin-favorites-publisher
+```
+
+#### Manual Verification on `monolith`
+
+```bash
+# Dry-run: query local Jellyfin and validate payload size without calling AWS SNS
+sudo -u jellyfin-sync bash -c 'set -a && source /etc/jellyfin-favorites-publisher/env && set +a && cd /opt/jellyfin-favorites-publisher && /opt/jellyfin-favorites-publisher/.venv/bin/python -m app.cli --dry-run'
+
+# Trigger a live oneshot publish via systemd and inspect journal logs
+sudo systemctl start jellyfin-favorites-publisher.service
+sudo journalctl -u jellyfin-favorites-publisher.service -n 50 --no-pager
+systemctl list-timers jellyfin-favorites-publisher.timer
+```
+
 ## 🔧 Customization
 
 ### Adding New Services

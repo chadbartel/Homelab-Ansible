@@ -14,3 +14,13 @@ Add the following optional/recommended keys to `vault.yml` using `ansible-vault 
 
 - `vault_pihole_admin_password` (via `pihole_web_password`) — Used by `roles/trading_lab` to idempotently register the local DNS A record via Pi-hole v6 REST API (`/api/config/dns/hosts`).
 - `vault_npm_admin_password` (via `npm_admin_password`) — Used by `roles/trading_lab` to idempotently resolve the existing Let's Encrypt wildcard certificate (`*.chadbartel.duckdns.org`) and register the HTTPS proxy host via Nginx Proxy Manager REST API.
+
+## Jellyfin Favorites SNS Publisher (`roles/jellyfin_favorites_publisher`)
+
+| Vault Variable | Required? | Purpose |
+| --- | --- | --- |
+| `vault_jellyfin_api_key` | Required | Local Jellyfin API key (`X-Emby-Token`) used to read favorite audio tracks |
+| `vault_jellyfin_user_id` | Required | Target Jellyfin User ID whose favorite audio tracks are exported |
+| `vault_homelab_sns_topic_arn` | Required | Target AWS SNS topic ARN (`shared-event-bus` from `aws-shared-infra`) |
+| `vault_homelab_sns_aws_access_key_id` | Required | Out-of-band IAM access key ID for least-privilege `homelab-sns-publisher` user |
+| `vault_homelab_sns_aws_secret_access_key` | Required | Out-of-band IAM secret access key for least-privilege `homelab-sns-publisher` user |

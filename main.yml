@@ -188,7 +188,7 @@
     - name: Gather facts without privilege escalation
       ansible.builtin.setup:
       become: false
-      tags: ["deploy", "setup", "portainer", "ai_stack", "trading_lab"]
+      tags: ["deploy", "setup", "portainer", "ai_stack", "trading_lab", "jellyfin-favorites-publisher"]
 
     - name: Ensure homelab-bridge Docker network exists
       community.docker.docker_network:
@@ -236,6 +236,13 @@
         apply:
           tags: ["deploy", "trading_lab"]
       tags: ["deploy", "trading_lab"]
+
+    - name: Deploy nightly Jellyfin favorites outbound SNS publisher timer
+      ansible.builtin.include_role:
+        name: jellyfin_favorites_publisher
+        apply:
+          tags: ["deploy", "jellyfin-favorites-publisher"]
+      tags: ["deploy", "jellyfin-favorites-publisher"]
 
     - name: Run post-setup configuration for all services
       ansible.builtin.include_tasks: tasks/post_setup.yml
