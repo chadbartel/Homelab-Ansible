@@ -78,6 +78,7 @@ services:
       SCHEDULER_TIMEZONE: "{{ trading_lab_scheduler_timezone }}"
       SCHEDULER_MARKET_CRON: "{{ trading_lab_scheduler_market_cron }}"
       SCHEDULER_REFLECTION_CRON: "{{ trading_lab_scheduler_reflection_cron }}"
+      REQUIRE_MARKET_OPEN: "{{ trading_lab_require_market_open }}"
       LOG_DIR: "/app/logs"
       ARTIFACTS_DIR: "/app/artifacts"
     volumes:
