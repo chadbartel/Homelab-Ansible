@@ -38,6 +38,13 @@ trading_lab_max_position_pct: "0.05"
 trading_lab_daily_drawdown_limit_pct: "0.03"
 trading_lab_default_stop_loss_pct: "0.03"
 
+# Modular quant gate & weekly reflection outlier guardrails
+trading_lab_quant_gate_mode: "active"
+trading_lab_quant_target_annual_vol: "0.15"
+trading_lab_quant_risk_per_trade: "0.01"
+trading_lab_outlier_sigma_threshold: "3.0"
+trading_lab_max_weekly_weight_delta: "0.10"
+
 trading_lab_scheduler_timezone: "America/New_York"
 trading_lab_scheduler_market_cron: "*/30 9-16 * * 1-5"
 trading_lab_scheduler_reflection_cron: "0 10 * * 6"
