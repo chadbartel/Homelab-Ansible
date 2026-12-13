@@ -46,9 +46,10 @@ trading_lab_outlier_sigma_threshold: "3.0"
 trading_lab_max_weekly_weight_delta: "0.10"
 
 trading_lab_scheduler_timezone: "America/New_York"
-trading_lab_scheduler_market_cron: "*/30 9-16 * * 1-5"
-trading_lab_scheduler_reflection_cron: "0 10 * * 6"
-trading_lab_timezone: "{{ timezone | default('America/Los_Angeles') }}"
+trading_lab_scheduler_market_cron: "*/30 9-16 * * mon-fri"
+trading_lab_scheduler_reflection_cron: "0 10 * * sat"
+trading_lab_require_market_open: "true"
+trading_lab_timezone: "America/New_York"
 
 # CPU-only resource budgets (Ryzen 9 5900XT; ZERO GPU reservations)
 trading_lab_db_cpu_limit: "2.0"
