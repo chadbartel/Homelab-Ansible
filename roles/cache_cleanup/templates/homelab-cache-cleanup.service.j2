@@ -1,0 +1,29 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+[Unit]
+Description=Homelab ephemeral cache cleanup (Jellyfin transcodes, Ollama partials)
+After=local-fs.target docker.service
+{% if cache_cleanup_required_mounts | length > 0 %}
+RequiresMountsFor={{ cache_cleanup_required_mounts | join(' ') }}
+{% endif %}
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONPATH={{ cache_cleanup_install_dir }}
+WorkingDirectory={{ cache_cleanup_install_dir }}
+ExecStart={{ cache_cleanup_launcher_path }} --config {{ cache_cleanup_config_file }}{{ ' --dry-run' if (cache_cleanup_dry_run | bool) else '' }}
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=homelab-cache-cleanup
+TimeoutStartSec=15min
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes

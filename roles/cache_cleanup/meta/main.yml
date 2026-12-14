@@ -1,0 +1,24 @@
+---
+galaxy_info:
+  role_name: cache_cleanup
+  namespace: homelab
+  author: "Homelab Automation"
+  description: >-
+    Deploy an idempotent, observable systemd timer for safe Jellyfin, Ollama
+    partial-download, and optional scoped Docker cache cleanup on monolith.
+  company: "Homelab"
+  license: "MIT"
+  min_ansible_version: "2.18"
+  platforms:
+    - name: "Ubuntu"
+      versions:
+        - "jammy"
+        - "noble"
+  galaxy_tags:
+    - jellyfin
+    - ollama
+    - systemd
+    - storage
+    - cleanup
+
+dependencies: []

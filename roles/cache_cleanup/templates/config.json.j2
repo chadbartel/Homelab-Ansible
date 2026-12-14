@@ -1,0 +1,30 @@
+{
+  "dry_run": {{ cache_cleanup_dry_run | bool | tojson }},
+  "directory_rules": [
+{% for rule in cache_cleanup_directory_rules %}
+    {
+      "name": {{ rule.name | tojson }},
+      "path": {{ rule.path | tojson }},
+      "max_age_hours": {{ rule.max_age_hours | float }},
+      "prune_empty_dirs": {{ (rule.prune_empty_dirs | default(true)) | bool | tojson }},
+      "filename_patterns": {{ (rule.filename_patterns | default([])) | tojson }}
+    }{{ "," if not loop.last else "" }}
+{% endfor %}
+  ],
+  "ollama_partial_rules": [
+{% for rule in cache_cleanup_ollama_partial_rules %}
+    {
+      "name": {{ rule.name | tojson }},
+      "blobs_dir": {{ rule.blobs_dir | tojson }},
+      "max_age_hours": {{ rule.max_age_hours | float }}
+    }{{ "," if not loop.last else "" }}
+{% endfor %}
+  ],
+  "docker_prune": {
+    "enabled": {{ cache_cleanup_docker_prune_enabled | bool | tojson }},
+    "docker_bin": {{ cache_cleanup_docker_bin | tojson }},
+    "until_hours": {{ cache_cleanup_docker_prune_until_hours | int }},
+    "prune_images": {{ cache_cleanup_docker_prune_images | bool | tojson }},
+    "prune_builder": {{ cache_cleanup_docker_prune_builder | bool | tojson }}
+  }
+}

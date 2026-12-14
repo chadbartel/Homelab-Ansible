@@ -1,0 +1,65 @@
+---
+# Non-secret defaults for the automated homelab cache cleanup systemd timer.
+# Targets strictly ephemeral caches on monolith's 2 TB NVMe SSD while
+# preserving Jellyfin databases/metadata and active Ollama model blobs.
+
+cache_cleanup_install_dir: /opt/homelab-cache-cleanup
+cache_cleanup_launcher_path: /usr/local/sbin/homelab-cache-cleanup
+cache_cleanup_config_dir: /etc/homelab-cache-cleanup
+cache_cleanup_config_file: "{{ cache_cleanup_config_dir }}/config.json"
+cache_cleanup_python_bin: /usr/bin/python3
+cache_cleanup_docker_bin: /usr/bin/docker
+
+# Schedule: daily at 04:15 with 10m jitter (offset from 03:15 favorites sync,
+# 03:30 weekly docker prune, and 06:00 disk threshold monitor).
+cache_cleanup_schedule: "*-*-* 04:15:00"
+cache_cleanup_randomized_delay: "10m"
+cache_cleanup_dry_run: false
+
+# Mounts that must be active before cleanup runs (protects against unmounted NVMe).
+cache_cleanup_required_mounts:
+  - /var/lib/docker
+  - /mnt/ollama_storage
+
+# Jellyfin ephemeral cache paths on monolith:
+# Live container mount: /var/lib/docker/volumes/jellyfin-stack_jellyfin_cache/_data -> /cache
+# NEVER targets jellyfin-stack_jellyfin_config (SQLite DBs, metadata, subtitles, backups).
+cache_cleanup_jellyfin_cache_root: /var/lib/docker/volumes/jellyfin-stack_jellyfin_cache/_data
+cache_cleanup_jellyfin_transcodes_dir: "{{ cache_cleanup_jellyfin_cache_root }}/transcodes"
+cache_cleanup_jellyfin_transcodes_max_age_hours: 24
+cache_cleanup_jellyfin_temp_dir: "{{ cache_cleanup_jellyfin_cache_root }}/temp"
+cache_cleanup_jellyfin_temp_max_age_hours: 72
+
+# Configurable list of directory cleanup rules rendered into config.json.
+cache_cleanup_directory_rules:
+  - name: jellyfin_transcodes
+    path: "{{ cache_cleanup_jellyfin_transcodes_dir }}"
+    max_age_hours: "{{ cache_cleanup_jellyfin_transcodes_max_age_hours }}"
+    prune_empty_dirs: true
+    filename_patterns: []
+  - name: jellyfin_temp
+    path: "{{ cache_cleanup_jellyfin_temp_dir }}"
+    max_age_hours: "{{ cache_cleanup_jellyfin_temp_max_age_hours }}"
+    prune_empty_dirs: true
+    filename_patterns: []
+
+# Ollama incomplete download partial cleanup:
+# Live container mount: /mnt/ollama_storage/ollama/data -> /root/.ollama
+# Strictly removes only orphaned `*-partial` / `*-partial-*` files older than threshold.
+# Active `sha256-*` blobs and `manifests/` are NEVER touched.
+cache_cleanup_ollama_blobs_dir: /mnt/ollama_storage/ollama/data/models/blobs
+cache_cleanup_ollama_partial_max_age_hours: 48
+cache_cleanup_ollama_partial_rules:
+  - name: ollama_incomplete_pulls
+    blobs_dir: "{{ cache_cleanup_ollama_blobs_dir }}"
+    max_age_hours: "{{ cache_cleanup_ollama_partial_max_age_hours }}"
+
+# Optional scoped Docker prune (disabled by default because tasks/disk_hygiene.yml
+# already runs weekly homelab-docker-prune.timer; never prunes Docker volumes).
+cache_cleanup_docker_prune_enabled: false
+cache_cleanup_docker_prune_until_hours: 168
+cache_cleanup_docker_prune_images: true
+cache_cleanup_docker_prune_builder: true
+
+# Optional list of stale ad-hoc /etc/cron.d/* files to remove cleanly if desired.
+cache_cleanup_legacy_cron_files: []
