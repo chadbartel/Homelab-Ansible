@@ -51,6 +51,11 @@ trading_lab_scheduler_reflection_cron: "0 10 * * sat"
 trading_lab_require_market_open: "true"
 trading_lab_timezone: "America/New_York"
 
+# Dashboard & API HTTP Basic Auth (fail-closed; credentials managed strictly in Ansible Vault)
+trading_lab_auth_enabled: "true"
+trading_lab_auth_username: "{{ vault_trading_lab_auth_username | default('') }}"
+trading_lab_auth_password: "{{ vault_trading_lab_auth_password | default('') }}"
+
 # CPU-only resource budgets (Ryzen 9 5900XT; ZERO GPU reservations)
 trading_lab_db_cpu_limit: "2.0"
 trading_lab_db_memory_limit: "1G"

@@ -1,5 +1,5 @@
 ---
-# Post-deploy internal DNS and strict Let's Encrypt HTTPS verification on monolith
+# Post-deploy internal DNS, strict Let's Encrypt HTTPS, and HTTP Basic Auth verification on monolith
 
 - name: Verify Trading Lab DNS A record resolves locally via Pi-hole
   ansible.builtin.command:
@@ -17,14 +17,60 @@
       got: {{ trading_lab_dns_verify.stdout | trim }}
   when: not ansible_check_mode
 
-- name: Verify Trading Lab HTTPS endpoint with strict Let's Encrypt TLS validation # noqa: command-instead-of-module
+- name: Verify Trading Lab HTTPS health endpoint with strict Let's Encrypt TLS validation # noqa: command-instead-of-module
   ansible.builtin.command:
     cmd: >-
       curl -fsSL -w "\n__HTTP_CODE__:%{http_code}"
       --resolve {{ trading_lab_domain }}:443:127.0.0.1
-      https://{{ trading_lab_domain }}
+      https://{{ trading_lab_domain }}/health
+  register: trading_lab_https_health_verify
+  changed_when: false
+  retries: 6
+  delay: 3
+  until:
+    - trading_lab_https_health_verify.rc == 0
+    - "'__HTTP_CODE__:200' in trading_lab_https_health_verify.stdout"
+    - "'\"service\":\"trading-lab\"' in trading_lab_https_health_verify.stdout"
+  when: not ansible_check_mode
+
+- name: Verify unauthenticated requests to Trading Lab HTTPS dashboard are blocked # noqa: command-instead-of-module
+  ansible.builtin.command:
+    cmd: >-
+      curl -sSL -o /dev/null -w "%{http_code}"
+      --resolve {{ trading_lab_domain }}:443:127.0.0.1
+      https://{{ trading_lab_domain }}/
+  register: trading_lab_unauth_verify
+  changed_when: false
+  retries: 6
+  delay: 3
+  until:
+    - trading_lab_unauth_verify.rc == 0
+    - (trading_lab_unauth_verify.stdout | trim) in ['401', '503']
+  when:
+    - not ansible_check_mode
+    - trading_lab_auth_enabled | bool
+
+- name: Assert unauthenticated dashboard access is rejected when auth is enabled
+  ansible.builtin.assert:
+    that:
+      - (trading_lab_unauth_verify.stdout | trim) in ['401', '503']
+    fail_msg: >-
+      Expected HTTP 401 (or 503 fail-closed) for unauthenticated https://{{ trading_lab_domain }}/,
+      got HTTP {{ trading_lab_unauth_verify.stdout | trim }}.
+  when:
+    - not ansible_check_mode
+    - trading_lab_auth_enabled | bool
+
+- name: Verify authenticated Trading Lab HTTPS dashboard with strict Let's Encrypt TLS validation # noqa: command-instead-of-module
+  ansible.builtin.command:
+    cmd: >-
+      curl -fsSL --config - -w "\n__HTTP_CODE__:%{http_code}"
+      --resolve {{ trading_lab_domain }}:443:127.0.0.1
+      https://{{ trading_lab_domain }}/
+    stdin: "user = {{ (trading_lab_auth_username ~ ':' ~ trading_lab_auth_password) | to_json }}"
   register: trading_lab_https_verify
   changed_when: false
+  no_log: true
   retries: 6
   delay: 3
   until:
@@ -33,14 +79,24 @@
     - "'Trading Lab' in trading_lab_https_verify.stdout"
     - "'data-trading-lab-health=\"ok\"' in trading_lab_https_verify.stdout"
     - "'Congratulations!' not in trading_lab_https_verify.stdout"
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - trading_lab_auth_enabled | bool
+    - trading_lab_auth_username | length > 0
+    - trading_lab_auth_password | length > 0
 
-- name: Assert Trading Lab HTTPS dashboard response passes strict TLS and health checks
+- name: Assert authenticated Trading Lab HTTPS dashboard passes strict TLS and health checks
   ansible.builtin.assert:
     that:
+      - trading_lab_https_verify.rc == 0
       - "'__HTTP_CODE__:200' in trading_lab_https_verify.stdout"
       - "'Trading Lab' in trading_lab_https_verify.stdout"
       - "'data-trading-lab-health=\"ok\"' in trading_lab_https_verify.stdout"
       - "'Congratulations!' not in trading_lab_https_verify.stdout"
     fail_msg: "Strict TLS HTTPS verification for https://{{ trading_lab_domain }} failed or returned NPM default page."
-  when: not ansible_check_mode
+  no_log: true
+  when:
+    - not ansible_check_mode
+    - trading_lab_auth_enabled | bool
+    - trading_lab_auth_username | length > 0
+    - trading_lab_auth_password | length > 0
