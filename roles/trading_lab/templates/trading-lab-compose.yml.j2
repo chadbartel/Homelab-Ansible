@@ -79,6 +79,9 @@ services:
       SCHEDULER_MARKET_CRON: "{{ trading_lab_scheduler_market_cron }}"
       SCHEDULER_REFLECTION_CRON: "{{ trading_lab_scheduler_reflection_cron }}"
       REQUIRE_MARKET_OPEN: "{{ trading_lab_require_market_open }}"
+      DASHBOARD_AUTH_ENABLED: "{{ trading_lab_auth_enabled }}"
+      DASHBOARD_AUTH_USERNAME: "{{ trading_lab_auth_username }}"
+      DASHBOARD_AUTH_PASSWORD: "{{ trading_lab_auth_password }}"
       LOG_DIR: "/app/logs"
       ARTIFACTS_DIR: "/app/artifacts"
     volumes:

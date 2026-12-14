@@ -9,6 +9,8 @@ Add the following optional/recommended keys to `vault.yml` using `ansible-vault 
 | `vault_alpaca_api_key` | Optional (Paper Trading API) | Alpaca Paper Trading API Key ID (`paper-api.alpaca.markets`) | App automatically runs in **Internal Virtual Ledger Mode** backed by TimescaleDB (`trading-lab-db`) |
 | `vault_alpaca_secret_key` | Optional (Paper Trading API) | Alpaca Paper Trading API Secret Key (`paper-api.alpaca.markets`) | App automatically runs in **Internal Virtual Ledger Mode** backed by TimescaleDB (`trading-lab-db`) |
 | `vault_trading_lab_db_password` | Recommended | PostgreSQL/TimescaleDB password for `trading_lab` database user | Uses deterministic internal default (`trading_lab_timescale_2026`) so repeated runs do not cause DB auth drift |
+| `vault_trading_lab_auth_username` | Required (`trading_lab_auth_enabled: "true"`) | HTTP Basic Auth username locking `https://trading.chadbartel.duckdns.org` and all `/api/*` endpoints (including cycle/reflection triggers) | App **fails closed** (`HTTP 503`) until both `vault_trading_lab_auth_username` and `vault_trading_lab_auth_password` are added via `ansible-vault edit vault.yml` |
+| `vault_trading_lab_auth_password` | Required (`trading_lab_auth_enabled: "true"`) | HTTP Basic Auth password locking `https://trading.chadbartel.duckdns.org` and all `/api/*` endpoints | App **fails closed** (`HTTP 503`) until both `vault_trading_lab_auth_username` and `vault_trading_lab_auth_password` are added via `ansible-vault edit vault.yml` |
 
 ## Existing Vault Keys Reused (Already Present in `vault.yml` / `vars.yml`)
 
