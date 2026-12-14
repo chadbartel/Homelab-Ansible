@@ -33,7 +33,7 @@
     - name: Gather facts without privilege escalation
       ansible.builtin.setup:
       become: false
-      tags: ["bootstrap", "setup", "boot_resilience", "disk_hygiene", "tailscale", "storage"]
+      tags: ["bootstrap", "setup", "boot_resilience", "disk_hygiene", "cache_cleanup", "tailscale", "storage"]
 
     - name: Clean up any corrupted APT sources from failed previous runs
       ansible.builtin.file:
@@ -65,6 +65,11 @@
         apply:
           tags: ["bootstrap", "setup", "disk_hygiene"]
       tags: ["bootstrap", "setup", "disk_hygiene"]
+
+    - name: Deploy observable homelab cache cleanup systemd timer
+      ansible.builtin.import_role:
+        name: cache_cleanup
+      tags: ["bootstrap", "setup", "disk_hygiene", "cache_cleanup"]
 
     - name: Verify Docker service is running and healthy
       ansible.builtin.systemd:

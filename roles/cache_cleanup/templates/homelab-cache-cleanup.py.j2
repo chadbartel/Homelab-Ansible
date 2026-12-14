@@ -1,0 +1,15 @@
+#!{{ cache_cleanup_python_bin }}
+"""Executable launcher for Homelab-Ansible cache cleanup."""
+
+from __future__ import annotations
+
+import sys
+
+INSTALL_DIR = "{{ cache_cleanup_install_dir }}"
+if INSTALL_DIR not in sys.path:
+    sys.path.insert(0, INSTALL_DIR)
+
+from cache_cleanup_app.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

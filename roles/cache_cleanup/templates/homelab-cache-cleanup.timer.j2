@@ -1,0 +1,11 @@
+# Managed by Homelab-Ansible - DO NOT EDIT MANUALLY
+[Unit]
+Description=Run Homelab ephemeral cache cleanup on schedule
+
+[Timer]
+OnCalendar={{ cache_cleanup_schedule }}
+RandomizedDelaySec={{ cache_cleanup_randomized_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

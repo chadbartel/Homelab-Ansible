@@ -1,0 +1,89 @@
+---
+# Deploy the observable homelab cache cleanup utility and systemd timer on monolith.
+
+- name: Create install, package, and configuration directories for cache cleanup
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ cache_cleanup_install_dir }}"
+    - "{{ cache_cleanup_install_dir }}/cache_cleanup_app"
+    - "{{ cache_cleanup_config_dir }}"
+
+- name: Deploy SOLID Python cache cleanup application modules
+  ansible.builtin.copy:
+    src: "cache_cleanup_app/{{ item }}"
+    dest: "{{ cache_cleanup_install_dir }}/cache_cleanup_app/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - __init__.py
+    - models.py
+    - ports.py
+    - adapters.py
+    - config.py
+    - service.py
+    - cli.py
+
+- name: Install executable homelab-cache-cleanup CLI launcher
+  ansible.builtin.template:
+    src: homelab-cache-cleanup.py.j2
+    dest: "{{ cache_cleanup_launcher_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Render validated JSON configuration for homelab cache cleanup
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ cache_cleanup_config_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "{{ cache_cleanup_python_bin }} -m json.tool %s"
+
+- name: Remove explicitly listed legacy cron files if configured
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ cache_cleanup_legacy_cron_files }}"
+  when: cache_cleanup_legacy_cron_files | length > 0
+
+- name: Deploy systemd oneshot service unit for homelab cache cleanup
+  ansible.builtin.template:
+    src: homelab-cache-cleanup.service.j2
+    dest: /etc/systemd/system/homelab-cache-cleanup.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd daemon for homelab cache cleanup
+
+- name: Deploy systemd timer unit for homelab cache cleanup
+  ansible.builtin.template:
+    src: homelab-cache-cleanup.timer.j2
+    dest: /etc/systemd/system/homelab-cache-cleanup.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd daemon for homelab cache cleanup
+
+- name: Flush systemd reload handler before enabling cache cleanup timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Check whether homelab-cache-cleanup.timer exists before check-mode systemd query
+  ansible.builtin.stat:
+    path: /etc/systemd/system/homelab-cache-cleanup.timer
+  register: cache_cleanup_timer_stat
+  check_mode: false
+
+- name: Enable and start homelab-cache-cleanup systemd timer
+  ansible.builtin.systemd_service:
+    name: homelab-cache-cleanup.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: not ansible_check_mode or (cache_cleanup_timer_stat.stat.exists | default(false))
