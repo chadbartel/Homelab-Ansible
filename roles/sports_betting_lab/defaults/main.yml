@@ -5,6 +5,8 @@ sports_betting_lab_compose_dir: "/opt/docker-stacks"
 sports_betting_lab_storage_mount: "/mnt/ollama_storage"
 sports_betting_lab_root_dir: "/mnt/ollama_storage/sports_betting_lab"
 sports_betting_lab_app_src_dir: "/mnt/ollama_storage/sports_betting_lab/app"
+sports_betting_lab_repo_url: "https://github.com/chadbartel/Sports-Betting-Lab.git"
+sports_betting_lab_repo_version: "main"
 sports_betting_lab_logs_dir: "/mnt/ollama_storage/sports_betting_lab/logs"
 
 sports_betting_lab_monolith_ip: "{{ monolith_ip | default('192.168.1.17') }}"

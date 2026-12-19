@@ -7,7 +7,7 @@
   changed_when: false
   check_mode: false
 
-- name: Ensure Docker Compose staging and Sports Betting Lab directories exist
+- name: Ensure Docker Compose staging and Sports Betting Lab root directories exist
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
@@ -17,7 +17,6 @@
   loop:
     - "{{ sports_betting_lab_compose_dir }}"
     - "{{ sports_betting_lab_root_dir }}"
-    - "{{ sports_betting_lab_app_src_dir }}"
 
 - name: Ensure Sports Betting Lab logs directory is writable by container UID 1000
   ansible.builtin.file:
@@ -27,22 +26,32 @@
     group: "1000"
     mode: "0755"
 
-- name: Synchronize Sports Betting Lab application source onto NVMe storage
-  ansible.posix.synchronize:
-    src: "{{ playbook_dir }}/apps/sports_betting_lab/"
-    dest: "{{ sports_betting_lab_app_src_dir }}/"
-    delete: true
-    rsync_opts:
-      - "--exclude=.venv"
-      - "--exclude=.env"
-      - "--exclude=infra"
-      - "--exclude=tests"
-      - "--exclude=cdk.out"
-      - "--exclude=__pycache__"
-      - "--exclude=.pytest_cache"
-      - "--exclude=.mypy_cache"
-      - "--exclude=.ruff_cache"
+- name: Check whether Sports Betting Lab application source directory exists
+  ansible.builtin.stat:
+    path: "{{ sports_betting_lab_app_src_dir }}"
+  register: sports_betting_lab_app_src_stat
+
+- name: Check whether Sports Betting Lab application source directory is a Git checkout
+  ansible.builtin.stat:
+    path: "{{ sports_betting_lab_app_src_dir }}/.git"
+  register: sports_betting_lab_app_git_stat
+
+- name: Remove legacy non-Git Sports Betting Lab staging directory before cloning repository
+  ansible.builtin.file:
+    path: "{{ sports_betting_lab_app_src_dir }}"
+    state: absent
+  when:
+    - sports_betting_lab_app_src_stat.stat.exists
+    - not sports_betting_lab_app_git_stat.stat.exists
+
+- name: Clone or update Sports Betting Lab application repository on NVMe storage
+  ansible.builtin.git:
+    repo: "{{ sports_betting_lab_repo_url }}"
+    dest: "{{ sports_betting_lab_app_src_dir }}"
+    version: "{{ sports_betting_lab_repo_version }}"
+    force: true
   register: sports_betting_lab_source_sync
+  when: not ansible_check_mode or sports_betting_lab_app_git_stat.stat.exists
 
 - name: Template Sports Betting Lab Docker Compose stack file
   ansible.builtin.template:
