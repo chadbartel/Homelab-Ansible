@@ -1,0 +1,59 @@
+services:
+  sports-betting-lab-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sports-betting-lab-app:local
+    container_name: sports-betting-lab-app
+    restart: unless-stopped
+    cpus: 1.5
+    mem_limit: 1g
+    ports:
+      - "8086:8086"
+    environment:
+      TZ: America/New_York
+      AWS_REGION: ${AWS_REGION:-us-west-2}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      DYNAMODB_TABLE_NAME: ${DYNAMODB_TABLE_NAME:-sports-betting-lab}
+      API_SPORTS_KEY: ${API_SPORTS_KEY:-}
+      THE_ODDS_API_KEY: ${THE_ODDS_API_KEY:-}
+      NBA_SEASON: ${NBA_SEASON:-2026}
+      API_SPORTS_MAX_RPM: ${API_SPORTS_MAX_RPM:-8}
+      API_SPORTS_MIN_DAILY_REMAINING: ${API_SPORTS_MIN_DAILY_REMAINING:-10}
+      ODDS_API_MIN_CREDITS_REMAINING: ${ODDS_API_MIN_CREDITS_REMAINING:-25}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-huihui_ai/qwen3-abliterated:8b-v2}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-90}
+      STARTING_BANKROLL: ${STARTING_BANKROLL:-1000.0}
+      MIN_EDGE_THRESHOLD: ${MIN_EDGE_THRESHOLD:-0.03}
+      MIN_CONFIDENCE: ${MIN_CONFIDENCE:-0.55}
+      MAX_STAKE_PCT: ${MAX_STAKE_PCT:-0.05}
+      KELLY_FRACTION: ${KELLY_FRACTION:-0.25}
+      MAX_SENTIMENT_PROB_ADJUSTMENT: ${MAX_SENTIMENT_PROB_ADJUSTMENT:-0.05}
+      HOME_COURT_ELO_ADVANTAGE: ${HOME_COURT_ELO_ADVANTAGE:-65.0}
+      PREGAME_WINDOW_MIN_HOURS: ${PREGAME_WINDOW_MIN_HOURS:-1.0}
+      PREGAME_WINDOW_MAX_HOURS: ${PREGAME_WINDOW_MAX_HOURS:-4.0}
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+      SCHEDULER_TIMEZONE: America/New_York
+      SCHEDULER_EVALUATE_CRON: ${SCHEDULER_EVALUATE_CRON:-0 14,17,20 * * *}
+      SCHEDULER_SETTLE_CRON: ${SCHEDULER_SETTLE_CRON:-0 6 * * *}
+      LOG_DIR: /app/logs
+    volumes:
+      - sports_betting_lab_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8086/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - homelab-bridge
+
+volumes:
+  sports_betting_lab_logs:
+
+networks:
+  homelab-bridge:
+    name: homelab-bridge
+    external: true

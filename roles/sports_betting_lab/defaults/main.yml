@@ -1,0 +1,54 @@
+---
+# Defaults for isolated CPU-only Sports Betting Lab stack on monolith
+
+sports_betting_lab_compose_dir: "/opt/docker-stacks"
+sports_betting_lab_storage_mount: "/mnt/ollama_storage"
+sports_betting_lab_root_dir: "/mnt/ollama_storage/sports_betting_lab"
+sports_betting_lab_app_src_dir: "/mnt/ollama_storage/sports_betting_lab/app"
+sports_betting_lab_logs_dir: "/mnt/ollama_storage/sports_betting_lab/logs"
+
+sports_betting_lab_monolith_ip: "{{ monolith_ip | default('192.168.1.17') }}"
+sports_betting_lab_container_name: "sports-betting-lab-app"
+sports_betting_lab_image: "sports-betting-lab-app:latest"
+sports_betting_lab_port: 8086
+
+# AWS DynamoDB & scoped homelab IAM credentials (managed strictly in Ansible Vault)
+sports_betting_lab_aws_region: "us-west-2"
+sports_betting_lab_dynamodb_table_name: "sports-betting-lab"
+sports_betting_lab_aws_access_key_id: "{{ vault_sports_betting_aws_access_key_id | default('') }}"
+sports_betting_lab_aws_secret_access_key: "{{ vault_sports_betting_aws_secret_access_key | default('') }}"
+
+# Free-tier sports API keys (managed strictly in Ansible Vault)
+sports_betting_lab_api_sports_key: "{{ vault_sports_betting_api_sports_key | default('') }}"
+sports_betting_lab_the_odds_api_key: "{{ vault_sports_betting_the_odds_api_key | default('') }}"
+sports_betting_lab_nba_season: "2026"
+sports_betting_lab_api_sports_max_rpm: "8"
+sports_betting_lab_api_sports_min_daily_remaining: "10"
+sports_betting_lab_odds_api_min_credits_remaining: "25"
+
+# Reuse existing Ollama model on monolith (never download a new model)
+sports_betting_lab_ollama_base_url: "http://ollama:11434"
+sports_betting_lab_ollama_model: "huihui_ai/qwen3-abliterated:8b-v2"
+sports_betting_lab_ollama_timeout_seconds: "90"
+
+# Hybrid prediction & bankroll guardrails
+sports_betting_lab_starting_bankroll: "1000.0"
+sports_betting_lab_min_edge_threshold: "0.03"
+sports_betting_lab_min_confidence: "0.55"
+sports_betting_lab_max_stake_pct: "0.05"
+sports_betting_lab_kelly_fraction: "0.25"
+sports_betting_lab_max_sentiment_prob_adjustment: "0.05"
+sports_betting_lab_home_court_elo_advantage: "65.0"
+sports_betting_lab_pregame_window_min_hours: "1.0"
+sports_betting_lab_pregame_window_max_hours: "4.0"
+
+# America/New_York scheduler configuration
+sports_betting_lab_timezone: "America/New_York"
+sports_betting_lab_scheduler_enabled: "true"
+sports_betting_lab_scheduler_evaluate_cron: "0 14,17,20 * * *"
+sports_betting_lab_scheduler_settle_cron: "0 6 * * *"
+
+# CPU-only resource budgets (Ryzen 9 5900XT; ZERO GPU reservations)
+sports_betting_lab_cpu_limit: "1.5"
+sports_betting_lab_memory_limit: "1G"
+sports_betting_lab_memory_reservation: "256M"

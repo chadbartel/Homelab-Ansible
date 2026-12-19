@@ -26,3 +26,12 @@ Add the following optional/recommended keys to `vault.yml` using `ansible-vault 
 | `vault_homelab_sns_topic_arn` | Required | Target AWS SNS topic ARN (`shared-event-bus` from `aws-shared-infra`) |
 | `vault_homelab_sns_aws_access_key_id` | Required | Out-of-band IAM access key ID for least-privilege `homelab-sns-publisher` user |
 | `vault_homelab_sns_aws_secret_access_key` | Required | Out-of-band IAM secret access key for least-privilege `homelab-sns-publisher` user |
+
+## Sports Betting Lab (`roles/sports_betting_lab`)
+
+| Vault Variable | Required? | Purpose |
+| --- | --- | --- |
+| `vault_sports_betting_api_sports_key` | Required | Free-tier API-Sports NBA v2 key (`x-apisports-key`, 100 req/day, 10 req/min) |
+| `vault_sports_betting_the_odds_api_key` | Required | Free-tier The Odds API v4 key (500 credits/month; 2 credits per `h2h,spreads` call) |
+| `vault_sports_betting_aws_access_key_id` | Required | Out-of-band IAM access key ID for least-privilege `homelab-sports-betting` user (`sports-betting-lab-dynamodb-rw`) |
+| `vault_sports_betting_aws_secret_access_key` | Required | Out-of-band IAM secret access key for least-privilege `homelab-sports-betting` user |

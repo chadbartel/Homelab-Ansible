@@ -1,0 +1,9 @@
+---
+galaxy_info:
+  role_name: sports_betting_lab
+  author: chadbartel
+  description: Deploy isolated CPU-only NBA Sports Betting Lab FastAPI service on monolith
+  license: MIT
+  min_ansible_version: "2.16"
+
+dependencies: []

@@ -1,0 +1,63 @@
+[tool.poetry]
+name = "sports-betting-lab"
+version = "0.1.0"
+description = "Modular NBA Sports Betting Lab with DynamoDB persistence, free-tier API/RSS adapters, local Ollama qwen3 sentiment, and FastAPI dashboard"
+authors = ["Homelab Sports Betting Lab"]
+packages = [{ include = "app" }]
+
+[tool.poetry.dependencies]
+python = ">=3.12,<4.0"
+boto3 = ">=1.35,<2.0"
+fastapi = ">=0.115,<1.0"
+uvicorn = { version = ">=0.32,<1.0", extras = ["standard"] }
+pydantic = ">=2.10,<3.0"
+pydantic-settings = ">=2.7,<3.0"
+httpx = ">=0.28,<1.0"
+feedparser = ">=6.0.11,<7.0"
+apscheduler = ">=3.10.4,<4.0"
+jinja2 = ">=3.1.4,<4.0"
+tzdata = ">=2025.1"
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=8.3,<10.0"
+pytest-asyncio = ">=0.25,<2.0"
+moto = { version = ">=5.0,<6.0", extras = ["dynamodb"] }
+ruff = ">=0.9,<1.0"
+mypy = ">=1.14,<2.0"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore.*", "feedparser", "apscheduler.*"]
+ignore_missing_imports = true

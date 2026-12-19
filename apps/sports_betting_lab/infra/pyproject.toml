@@ -1,0 +1,43 @@
+[tool.poetry]
+name = "sports-betting-lab-infra"
+version = "0.1.0"
+description = "Zero-cost AWS CDK v2 infrastructure for Sports Betting Lab (DynamoDB + scoped IAM)"
+authors = ["Homelab Sports Betting Lab"]
+packages = [{ include = "sports_betting_infra" }]
+
+[tool.poetry.dependencies]
+python = ">=3.14,<4.0"
+aws-cdk-lib = ">=2.230.0,<3.0.0"
+constructs = ">=10.4.0,<11.0.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=8.3,<10.0"
+ruff = ">=0.9,<1.0"
+mypy = ">=1.14,<2.0"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sports_betting_infra", "tests"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true

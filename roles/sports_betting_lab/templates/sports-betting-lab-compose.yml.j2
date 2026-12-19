@@ -1,0 +1,71 @@
+---
+# Isolated CPU-only Sports Betting Lab stack (FastAPI dashboard + America/New_York scheduler)
+# ZERO NVIDIA GPU reservations; LLM inference routes to existing ollama on homelab-bridge.
+
+services:
+  sports-betting-lab-app:
+    image: {{ sports_betting_lab_image }}
+    build:
+      context: {{ sports_betting_lab_app_src_dir }}
+      dockerfile: Dockerfile
+    container_name: {{ sports_betting_lab_container_name }}
+    hostname: {{ sports_betting_lab_container_name }}
+    restart: unless-stopped
+    ports:
+      - "{{ sports_betting_lab_port }}:{{ sports_betting_lab_port }}"
+    dns:
+      - {{ sports_betting_lab_monolith_ip }}
+      - 1.1.1.1
+      - 8.8.8.8
+    environment:
+      TZ: "{{ sports_betting_lab_timezone }}"
+      AWS_REGION: "{{ sports_betting_lab_aws_region }}"
+      AWS_ACCESS_KEY_ID: "{{ sports_betting_lab_aws_access_key_id }}"
+      AWS_SECRET_ACCESS_KEY: "{{ sports_betting_lab_aws_secret_access_key }}"
+      DYNAMODB_TABLE_NAME: "{{ sports_betting_lab_dynamodb_table_name }}"
+      API_SPORTS_KEY: "{{ sports_betting_lab_api_sports_key }}"
+      THE_ODDS_API_KEY: "{{ sports_betting_lab_the_odds_api_key }}"
+      NBA_SEASON: "{{ sports_betting_lab_nba_season }}"
+      API_SPORTS_MAX_RPM: "{{ sports_betting_lab_api_sports_max_rpm }}"
+      API_SPORTS_MIN_DAILY_REMAINING: "{{ sports_betting_lab_api_sports_min_daily_remaining }}"
+      ODDS_API_MIN_CREDITS_REMAINING: "{{ sports_betting_lab_odds_api_min_credits_remaining }}"
+      OLLAMA_BASE_URL: "{{ sports_betting_lab_ollama_base_url }}"
+      OLLAMA_MODEL: "{{ sports_betting_lab_ollama_model }}"
+      OLLAMA_TIMEOUT_SECONDS: "{{ sports_betting_lab_ollama_timeout_seconds }}"
+      STARTING_BANKROLL: "{{ sports_betting_lab_starting_bankroll }}"
+      MIN_EDGE_THRESHOLD: "{{ sports_betting_lab_min_edge_threshold }}"
+      MIN_CONFIDENCE: "{{ sports_betting_lab_min_confidence }}"
+      MAX_STAKE_PCT: "{{ sports_betting_lab_max_stake_pct }}"
+      KELLY_FRACTION: "{{ sports_betting_lab_kelly_fraction }}"
+      MAX_SENTIMENT_PROB_ADJUSTMENT: "{{ sports_betting_lab_max_sentiment_prob_adjustment }}"
+      HOME_COURT_ELO_ADVANTAGE: "{{ sports_betting_lab_home_court_elo_advantage }}"
+      PREGAME_WINDOW_MIN_HOURS: "{{ sports_betting_lab_pregame_window_min_hours }}"
+      PREGAME_WINDOW_MAX_HOURS: "{{ sports_betting_lab_pregame_window_max_hours }}"
+      SCHEDULER_ENABLED: "{{ sports_betting_lab_scheduler_enabled }}"
+      SCHEDULER_TIMEZONE: "{{ sports_betting_lab_timezone }}"
+      SCHEDULER_EVALUATE_CRON: "{{ sports_betting_lab_scheduler_evaluate_cron }}"
+      SCHEDULER_SETTLE_CRON: "{{ sports_betting_lab_scheduler_settle_cron }}"
+      LOG_DIR: "/app/logs"
+    volumes:
+      - "{{ sports_betting_lab_logs_dir }}:/app/logs"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ sports_betting_lab_port }}/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          cpus: "{{ sports_betting_lab_cpu_limit }}"
+          memory: {{ sports_betting_lab_memory_limit }}
+        reservations:
+          memory: {{ sports_betting_lab_memory_reservation }}
+    networks:
+      - homelab-bridge
+
+networks:
+  homelab-bridge:
+    name: homelab-bridge
+    external: true
