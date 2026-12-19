@@ -1,0 +1,14 @@
+---
+# Isolated Sports Betting Lab deployment and internal endpoint registration role
+
+- name: Prepare NVMe persistent storage directories for Sports Betting Lab
+  ansible.builtin.import_tasks: storage.yml
+
+- name: Sync source, build image, and deploy Sports Betting Lab Compose stack
+  ansible.builtin.import_tasks: deploy.yml
+
+- name: Register Pi-hole DNS and NPM Let's Encrypt HTTPS proxy host
+  ansible.builtin.import_tasks: endpoint.yml
+
+- name: Verify internal DNS resolution and HTTPS dashboard endpoint
+  ansible.builtin.import_tasks: verify.yml

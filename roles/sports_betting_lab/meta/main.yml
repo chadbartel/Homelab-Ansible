@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: sports_betting_lab
+  namespace: homelab
+  author: "Homelab Automation"
+  description: "Deploy isolated CPU-only NBA Sports Betting Lab FastAPI + Ollama qwen3 container and register internal HTTPS endpoint"
+  company: "Homelab"
+  license: "MIT"
+  min_ansible_version: "2.18"
+  platforms:
+    - name: "Ubuntu"
+      versions:
+        - "jammy"
+        - "noble"
+  galaxy_tags:
+    - docker
+    - compose
+    - sports
+    - fastapi
+    - ollama
+
+dependencies: []

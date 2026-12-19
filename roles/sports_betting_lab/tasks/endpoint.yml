@@ -1,0 +1,123 @@
+---
+# Idempotently register internal DNS (Pi-hole v6 API) and NPM HTTPS proxy host
+# using the existing Let's Encrypt wildcard certificate (*.chadbartel.duckdns.org).
+# NEVER restarts Pi-hole or NPM containers and NEVER modifies other proxy hosts.
+
+- name: Manage Pi-hole v6 local DNS A record for Sports Betting Lab
+  block:
+    - name: Authenticate with Pi-hole v6 REST API
+      ansible.builtin.uri:
+        url: "{{ sports_betting_lab_pihole_api_url }}/auth"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ sports_betting_lab_pihole_password }}"
+        return_content: true
+        status_code: 200
+      register: sports_betting_lab_pihole_auth
+      check_mode: false
+      no_log: true
+
+    - name: Set Pi-hole v6 session ID fact
+      ansible.builtin.set_fact:
+        sports_betting_lab_pihole_sid: "{{ sports_betting_lab_pihole_auth.json.session.sid }}"
+      no_log: true
+
+    - name: Query current Pi-hole v6 local DNS host entries
+      ansible.builtin.uri:
+        url: "{{ sports_betting_lab_pihole_api_url }}/config/dns/hosts"
+        method: GET
+        headers:
+          X-FTL-SID: "{{ sports_betting_lab_pihole_sid }}"
+        return_content: true
+        status_code: 200
+      register: sports_betting_lab_pihole_hosts
+      check_mode: false
+
+    - name: Query current Pi-hole v6 custom dnsmasq lines
+      ansible.builtin.uri:
+        url: "{{ sports_betting_lab_pihole_api_url }}/config/misc/dnsmasq_lines"
+        method: GET
+        headers:
+          X-FTL-SID: "{{ sports_betting_lab_pihole_sid }}"
+        return_content: true
+        status_code: 200
+      register: sports_betting_lab_pihole_dnsmasq
+      check_mode: false
+
+    - name: Determine whether Sports Betting Lab DNS A record already exists
+      ansible.builtin.set_fact:
+        sports_betting_lab_dns_entry_present: >-
+          {{
+            ((sports_betting_lab_monolith_ip ~ ' ' ~ sports_betting_lab_domain)
+              in (sports_betting_lab_pihole_hosts.json.config.dns.hosts | default([])))
+            or
+            (('host-record=' ~ sports_betting_lab_domain ~ ',' ~ sports_betting_lab_monolith_ip)
+              in (sports_betting_lab_pihole_dnsmasq.json.config.misc.dnsmasq_lines | default([])))
+          }}
+
+    - name: Add Sports Betting Lab local DNS A record via Pi-hole v6 dns.hosts API
+      ansible.builtin.uri:
+        url: "{{ sports_betting_lab_pihole_api_url }}/config/dns/hosts/{{ sports_betting_lab_monolith_ip }}%20{{ sports_betting_lab_domain }}"
+        method: PUT
+        headers:
+          X-FTL-SID: "{{ sports_betting_lab_pihole_sid }}"
+        return_content: true
+      register: sports_betting_lab_pihole_hosts_put
+      failed_when: false
+      changed_when: sports_betting_lab_pihole_hosts_put.status | default(0) in [200, 201]
+      when:
+        - not (sports_betting_lab_dns_entry_present | bool)
+        - not ansible_check_mode
+
+    - name: Fallback to Pi-hole v6 misc.dnsmasq_lines API when dns.hosts is env-locked
+      ansible.builtin.uri:
+        url: >-
+          {{ sports_betting_lab_pihole_api_url }}/config/misc/dnsmasq_lines/host-record%3D{{
+          sports_betting_lab_domain }}%2C{{ sports_betting_lab_monolith_ip }}
+        method: PUT
+        headers:
+          X-FTL-SID: "{{ sports_betting_lab_pihole_sid }}"
+        status_code:
+          - 200
+          - 201
+      changed_when: true
+      when:
+        - not (sports_betting_lab_dns_entry_present | bool)
+        - not ansible_check_mode
+        - (sports_betting_lab_pihole_hosts_put.status | default(0)) not in [200, 201]
+  always:
+    - name: Destroy Pi-hole v6 authentication session
+      ansible.builtin.uri:
+        url: "{{ sports_betting_lab_pihole_api_url }}/auth"
+        method: DELETE
+        headers:
+          X-FTL-SID: "{{ sports_betting_lab_pihole_sid }}"
+        status_code:
+          - 200
+          - 204
+          - 401
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: sports_betting_lab_pihole_sid | default('') | length > 0
+
+- name: Register Sports Betting Lab HTTPS proxy host with Let's Encrypt wildcard cert via NPM API
+  ansible.builtin.script:
+    cmd: >-
+      {{ playbook_dir }}/roles/trading_lab/files/register_npm_endpoint.py
+      --api-url {{ sports_betting_lab_npm_api_url }}
+      --domain {{ sports_betting_lab_domain }}
+      --local-domain {{ sports_betting_lab_local_domain }}
+      --forward-host {{ sports_betting_lab_app_container_name }}
+      --forward-port {{ sports_betting_lab_app_port }}
+      {{ '--check' if ansible_check_mode else '' }}
+  args:
+    executable: python3
+  environment:
+    NPM_ADMIN_EMAIL: "{{ sports_betting_lab_npm_admin_email }}"
+    NPM_ADMIN_PASSWORD: "{{ sports_betting_lab_npm_admin_password }}"
+  register: sports_betting_lab_npm_register
+  changed_when: (sports_betting_lab_npm_register.stdout | from_json).changed | bool
+  check_mode: false
+  no_log: true

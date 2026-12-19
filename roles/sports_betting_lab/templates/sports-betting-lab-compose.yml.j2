@@ -1,0 +1,62 @@
+# Isolated CPU-only Sports Betting Lab Docker Compose V2 stack on monolith
+# Connects over homelab-bridge to local Ollama (qwen3) and outbound-only to AWS DynamoDB.
+
+services:
+  sports-betting-lab-app:
+    image: {{ sports_betting_lab_app_image }}
+    build:
+      context: {{ sports_betting_lab_app_src_dir }}
+      dockerfile: Dockerfile
+    container_name: {{ sports_betting_lab_app_container_name }}
+    hostname: {{ sports_betting_lab_app_container_name }}
+    restart: unless-stopped
+    ports:
+      - "{{ sports_betting_lab_app_port }}:{{ sports_betting_lab_app_port }}"
+    dns:
+      - {{ sports_betting_lab_monolith_ip }}
+    environment:
+      TZ: "{{ sports_betting_lab_timezone }}"
+      AWS_REGION: "{{ sports_betting_lab_aws_region }}"
+      AWS_DEFAULT_REGION: "{{ sports_betting_lab_aws_region }}"
+      AWS_ACCESS_KEY_ID: "{{ sports_betting_lab_aws_access_key_id }}"
+      AWS_SECRET_ACCESS_KEY: "{{ sports_betting_lab_aws_secret_access_key }}"
+      DYNAMODB_TABLE_NAME: "{{ sports_betting_lab_dynamodb_table_name }}"
+      SPORTS_BETTING_SEASON: "{{ sports_betting_lab_season }}"
+      SENTIMENT_PROVIDER: "{{ sports_betting_lab_sentiment_provider }}"
+      OLLAMA_BASE_URL: "{{ sports_betting_lab_ollama_base_url }}"
+      OLLAMA_MODEL: "{{ sports_betting_lab_ollama_model }}"
+      THE_ODDS_API_KEY: "{{ sports_betting_lab_the_odds_api_key }}"
+      API_SPORTS_KEY: "{{ sports_betting_lab_api_sports_key }}"
+      ODDS_API_MIN_CREDITS_REMAINING: "{{ sports_betting_lab_odds_api_min_credits }}"
+      API_SPORTS_MIN_DAILY_REMAINING: "{{ sports_betting_lab_api_sports_min_daily }}"
+      MIN_EDGE_THRESHOLD: "{{ sports_betting_lab_min_edge_threshold }}"
+      MIN_CONFIDENCE: "{{ sports_betting_lab_min_confidence }}"
+      MAX_STAKE_PCT: "{{ sports_betting_lab_max_stake_pct }}"
+      SCHEDULER_ENABLED: "{{ sports_betting_lab_scheduler_enabled }}"
+      SCHEDULER_TIMEZONE: "{{ sports_betting_lab_timezone }}"
+      SCHEDULER_EVALUATE_CRON: "{{ sports_betting_lab_scheduler_evaluate_cron }}"
+      SCHEDULER_SETTLE_CRON: "{{ sports_betting_lab_scheduler_settle_cron }}"
+      DASHBOARD_AUTH_ENABLED: "{{ sports_betting_lab_auth_enabled }}"
+      DASHBOARD_AUTH_USERNAME: "{{ sports_betting_lab_auth_username }}"
+      DASHBOARD_AUTH_PASSWORD: "{{ sports_betting_lab_auth_password }}"
+    volumes:
+      - "{{ sports_betting_lab_logs_dir }}:/app/logs"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ sports_betting_lab_app_port }}/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "{{ sports_betting_lab_app_cpu_limit }}"
+          memory: {{ sports_betting_lab_app_memory_limit }}
+        reservations:
+          memory: {{ sports_betting_lab_app_memory_reservation }}
+    networks:
+      - homelab-bridge
+
+networks:
+  homelab-bridge:
+    external: true

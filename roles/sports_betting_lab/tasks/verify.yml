@@ -1,0 +1,75 @@
+---
+# Post-deploy internal DNS, strict Let's Encrypt HTTPS, and HTTP Basic Auth verification on monolith
+
+- name: Verify Sports Betting Lab DNS A record resolves locally via Pi-hole
+  ansible.builtin.command:
+    cmd: "dig @127.0.0.1 {{ sports_betting_lab_domain }} +short +time=2"
+  register: sports_betting_lab_dns_verify
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert Sports Betting Lab DNS resolves to monolith IP
+  ansible.builtin.assert:
+    that:
+      - sports_betting_lab_monolith_ip in sports_betting_lab_dns_verify.stdout_lines
+    fail_msg: >-
+      Expected {{ sports_betting_lab_domain }} to resolve to {{ sports_betting_lab_monolith_ip }},
+      got: {{ sports_betting_lab_dns_verify.stdout | trim }}
+  when: not ansible_check_mode
+
+- name: Verify Sports Betting Lab HTTPS health endpoint with strict Let's Encrypt TLS # noqa: command-instead-of-module
+  ansible.builtin.command:
+    cmd: >-
+      curl -fsSL -w "\n__HTTP_CODE__:%{http_code}"
+      --resolve {{ sports_betting_lab_domain }}:443:127.0.0.1
+      https://{{ sports_betting_lab_domain }}/health
+  register: sports_betting_lab_https_health_verify
+  changed_when: false
+  retries: 6
+  delay: 3
+  until:
+    - sports_betting_lab_https_health_verify.rc == 0
+    - "'__HTTP_CODE__:200' in sports_betting_lab_https_health_verify.stdout"
+    - "'\"service\":\"sports-betting-lab\"' in sports_betting_lab_https_health_verify.stdout"
+  when: not ansible_check_mode
+
+- name: Verify unauthenticated requests to Sports Betting Lab HTTPS dashboard are blocked # noqa: command-instead-of-module
+  ansible.builtin.command:
+    cmd: >-
+      curl -sSL -o /dev/null -w "%{http_code}"
+      --resolve {{ sports_betting_lab_domain }}:443:127.0.0.1
+      https://{{ sports_betting_lab_domain }}/
+  register: sports_betting_lab_unauth_verify
+  changed_when: false
+  retries: 6
+  delay: 3
+  until:
+    - sports_betting_lab_unauth_verify.rc == 0
+    - (sports_betting_lab_unauth_verify.stdout | trim) in ['401', '503']
+  when:
+    - not ansible_check_mode
+    - sports_betting_lab_auth_enabled | bool
+
+- name: Verify authenticated Sports Betting Lab HTTPS dashboard with strict Let's Encrypt TLS # noqa: command-instead-of-module
+  ansible.builtin.command:
+    cmd: >-
+      curl -fsSL --config - -w "\n__HTTP_CODE__:%{http_code}"
+      --resolve {{ sports_betting_lab_domain }}:443:127.0.0.1
+      https://{{ sports_betting_lab_domain }}/
+    stdin: "user = {{ (sports_betting_lab_auth_username ~ ':' ~ sports_betting_lab_auth_password) | to_json }}"
+  register: sports_betting_lab_https_verify
+  changed_when: false
+  no_log: true
+  retries: 6
+  delay: 3
+  until:
+    - sports_betting_lab_https_verify.rc == 0
+    - "'__HTTP_CODE__:200' in sports_betting_lab_https_verify.stdout"
+    - "'Sports Betting Lab' in sports_betting_lab_https_verify.stdout"
+    - "'data-sports-betting-lab-health=\"ok\"' in sports_betting_lab_https_verify.stdout"
+    - "'Congratulations!' not in sports_betting_lab_https_verify.stdout"
+  when:
+    - not ansible_check_mode
+    - sports_betting_lab_auth_enabled | bool
+    - sports_betting_lab_auth_username | length > 0
+    - sports_betting_lab_auth_password | length > 0

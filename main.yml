@@ -242,6 +242,13 @@
           tags: ["deploy", "trading_lab"]
       tags: ["deploy", "trading_lab"]
 
+    - name: Deploy Sports Betting Lab stack (CPU-only FastAPI + local Ollama qwen3 NBA lab)
+      ansible.builtin.include_role:
+        name: sports_betting_lab
+        apply:
+          tags: ["deploy", "sports_betting_lab"]
+      tags: ["deploy", "sports_betting_lab"]
+
     - name: Deploy nightly Jellyfin favorites outbound SNS publisher timer
       ansible.builtin.import_role:
         name: jellyfin_favorites_publisher

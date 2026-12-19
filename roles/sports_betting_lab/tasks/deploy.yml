@@ -1,0 +1,72 @@
+---
+# Pull standalone sports-betting-lab repo, build CPU-only image when needed, and deploy Compose V2 stack
+
+- name: Check whether Sports Betting Lab application source directory is a Git checkout
+  ansible.builtin.stat:
+    path: "{{ sports_betting_lab_app_src_dir }}/.git"
+  register: sports_betting_lab_git_stat
+
+- name: Clone or update Sports Betting Lab application repository on NVMe storage
+  ansible.builtin.git:
+    repo: "{{ sports_betting_lab_repo_url }}"
+    dest: "{{ sports_betting_lab_app_src_dir }}"
+    version: "{{ sports_betting_lab_repo_version }}"
+    force: true
+  register: sports_betting_lab_source_sync
+  when: not ansible_check_mode or sports_betting_lab_git_stat.stat.exists
+
+- name: Template Sports Betting Lab Docker Compose stack file
+  ansible.builtin.template:
+    src: sports-betting-lab-compose.yml.j2
+    dest: "{{ sports_betting_lab_compose_dir }}/sports-betting-lab-stack.yml"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Check whether Sports Betting Lab Docker image already exists
+  ansible.builtin.command:
+    cmd: "docker image inspect {{ sports_betting_lab_app_image }}"
+  register: sports_betting_lab_image_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Build Sports Betting Lab application image when source changed or image is missing
+  ansible.builtin.command:
+    cmd: >-
+      docker compose
+      -p sports-betting-lab-stack
+      -f {{ sports_betting_lab_compose_dir }}/sports-betting-lab-stack.yml
+      build sports-betting-lab-app
+  when:
+    - not ansible_check_mode
+    - (sports_betting_lab_image_inspect.rc != 0) or (sports_betting_lab_source_sync.changed | default(false))
+  changed_when: true
+
+- name: Check whether Sports Betting Lab Compose stack file exists
+  ansible.builtin.stat:
+    path: "{{ sports_betting_lab_compose_dir }}/sports-betting-lab-stack.yml"
+  register: sports_betting_lab_compose_stat
+
+- name: Deploy Sports Betting Lab stack via Docker Compose V2
+  community.docker.docker_compose_v2:
+    project_name: sports-betting-lab-stack
+    project_src: "{{ sports_betting_lab_compose_dir }}"
+    files:
+      - sports-betting-lab-stack.yml
+    state: present
+    remove_orphans: true
+    build: never
+  when: not ansible_check_mode or sports_betting_lab_compose_stat.stat.exists
+
+- name: Wait for Sports Betting Lab health endpoint readiness
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ sports_betting_lab_app_port }}/health"
+    method: GET
+    status_code: 200
+  register: sports_betting_lab_health_ready
+  retries: 30
+  delay: 5
+  until: sports_betting_lab_health_ready.status == 200
+  when: not ansible_check_mode

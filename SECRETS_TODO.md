@@ -26,3 +26,14 @@ Add the following optional/recommended keys to `vault.yml` using `ansible-vault 
 | `vault_homelab_sns_topic_arn` | Required | Target AWS SNS topic ARN (`shared-event-bus` from `aws-shared-infra`) |
 | `vault_homelab_sns_aws_access_key_id` | Required | Out-of-band IAM access key ID for least-privilege `homelab-sns-publisher` user |
 | `vault_homelab_sns_aws_secret_access_key` | Required | Out-of-band IAM secret access key for least-privilege `homelab-sns-publisher` user |
+
+## Sports Betting Lab (`roles/sports_betting_lab`)
+
+| Vault Variable | Required? | Purpose | Fallback Behavior When Unset |
+| --- | --- | --- | --- |
+| `vault_sports_betting_aws_access_key_id` | Required | Out-of-band IAM access key ID for bounded `homelab-sports-betting` user (`sports-betting-lab-dynamodb-rw`) | Container starts but `/health` reports `db_ok: false` until key is added |
+| `vault_sports_betting_aws_secret_access_key` | Required | Out-of-band IAM secret access key for bounded `homelab-sports-betting` user | Container starts but `/health` reports `db_ok: false` until key is added |
+| `vault_the_odds_api_key` | Required for live slate eval | The Odds API free-tier key (`500 credits/month`) | Scheduled `evaluate_slate` raises `ConfigurationError`; AWS Lambda failover still runs |
+| `vault_api_sports_key` | Required for seeding/settlement | API-Sports NBA free-tier key (`100 req/day`) | Scheduled `settle_games` raises `ConfigurationError`; AWS Lambda failover still runs |
+| `vault_sports_betting_auth_username` | Required (`sports_betting_lab_auth_enabled: "true"`) | HTTP Basic Auth username locking `https://betting.chadbartel.duckdns.org` and `/api/*` | App **fails closed** (`HTTP 503`) until configured |
+| `vault_sports_betting_auth_password` | Required (`sports_betting_lab_auth_enabled: "true"`) | HTTP Basic Auth password locking `https://betting.chadbartel.duckdns.org` and `/api/*` | App **fails closed** (`HTTP 503`) until configured |
