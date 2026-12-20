@@ -1,0 +1,27 @@
+---
+# Verify dedicated 2 TB NVMe mountpoint and provision persistent Sports Betting Lab directories
+
+- name: Verify dedicated NVMe storage mountpoint is active
+  ansible.builtin.command:
+    cmd: "mountpoint -q {{ sports_betting_lab_storage_mount }}"
+  changed_when: false
+  check_mode: false
+
+- name: Ensure Docker Compose staging and Sports Betting Lab root directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ sports_betting_lab_compose_dir }}"
+    - "{{ sports_betting_lab_root_dir }}"
+
+- name: Ensure Sports Betting Lab logs directory is writable by container UID 1000
+  ansible.builtin.file:
+    path: "{{ sports_betting_lab_logs_dir }}"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0755"

@@ -39,6 +39,7 @@ FORBIDDEN_ROOTS: frozenset[Path] = frozenset(
         Path("/mnt/ollama_storage/ollama/data/models/manifests"),
         Path("/mnt/ollama_storage/ollama/data/models/manifests-v2"),
         Path("/mnt/ollama_storage/trading_lab"),
+        Path("/mnt/ollama_storage/sports_betting_lab"),
         Path("/opt"),
         Path("/proc"),
         Path("/root"),
@@ -65,6 +66,7 @@ FORBIDDEN_PATH_SEGMENTS: frozenset[str] = frozenset(
         "manifests",
         "manifests-v2",
         "trading_lab",
+        "sports_betting_lab",
     }
 )
 
