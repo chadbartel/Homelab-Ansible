@@ -1,6 +1,36 @@
 ---
 # Pull standalone sports-betting-lab repo, build CPU-only image when needed, and deploy Compose V2 stack
 
+- name: Assert read-only GitHub deploy key is configured in Ansible Vault
+  ansible.builtin.assert:
+    that:
+      - sports_betting_lab_deploy_key | trim | length > 0
+    fail_msg: >-
+      Missing vault_sports_betting_github_deploy_key in vault.yml. Generate a read-only
+      ed25519 deploy key for chadbartel/sports-betting-lab, register the public key in
+      GitHub Settings -> Deploy keys (read-only), and add the private key to vault.yml
+      per SECRETS_TODO.md.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Ensure root SSH directory exists for Sports Betting Lab deploy key
+  ansible.builtin.file:
+    path: "{{ sports_betting_lab_deploy_key_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Install read-only GitHub deploy key for Sports Betting Lab repository
+  ansible.builtin.copy:
+    content: "{{ sports_betting_lab_deploy_key | trim }}\n"
+    dest: "{{ sports_betting_lab_deploy_key_path }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  when: sports_betting_lab_deploy_key | trim | length > 0
+
 - name: Check whether Sports Betting Lab application source directory is a Git checkout
   ansible.builtin.stat:
     path: "{{ sports_betting_lab_app_src_dir }}/.git"
@@ -11,9 +41,13 @@
     repo: "{{ sports_betting_lab_repo_url }}"
     dest: "{{ sports_betting_lab_app_src_dir }}"
     version: "{{ sports_betting_lab_repo_version }}"
+    key_file: "{{ sports_betting_lab_deploy_key_path }}"
+    accept_newhostkey: true
     force: true
   register: sports_betting_lab_source_sync
-  when: not ansible_check_mode or sports_betting_lab_git_stat.stat.exists
+  when:
+    - not ansible_check_mode or sports_betting_lab_git_stat.stat.exists
+    - sports_betting_lab_deploy_key | trim | length > 0
 
 - name: Template Sports Betting Lab Docker Compose stack file
   ansible.builtin.template:

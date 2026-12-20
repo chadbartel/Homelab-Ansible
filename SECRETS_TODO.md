@@ -31,6 +31,7 @@ Add the following optional/recommended keys to `vault.yml` using `ansible-vault 
 
 | Vault Variable | Required? | Purpose | Fallback Behavior When Unset |
 | --- | --- | --- | --- |
+| `vault_sports_betting_github_deploy_key` | Required | Private OpenSSH key (YAML `\|` block) for a read-only GitHub Deploy Key registered on private repo `chadbartel/sports-betting-lab` (installed at `/root/.ssh/sports_betting_lab_deploy_key`, `0600`) | Pre-flight `assert` fails fast before `git` clone with setup instructions |
 | `vault_sports_betting_aws_access_key_id` | Required | Out-of-band IAM access key ID for bounded `homelab-sports-betting` user (`sports-betting-lab-dynamodb-rw`) | Container starts but `/health` reports `db_ok: false` until key is added |
 | `vault_sports_betting_aws_secret_access_key` | Required | Out-of-band IAM secret access key for bounded `homelab-sports-betting` user | Container starts but `/health` reports `db_ok: false` until key is added |
 | `vault_the_odds_api_key` | Required for live slate eval | The Odds API free-tier key (`500 credits/month`) | Scheduled `evaluate_slate` raises `ConfigurationError`; AWS Lambda failover still runs |

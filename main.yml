@@ -193,7 +193,7 @@
     - name: Gather facts without privilege escalation
       ansible.builtin.setup:
       become: false
-      tags: ["deploy", "setup", "portainer", "ai_stack", "trading_lab", "jellyfin-favorites-publisher"]
+      tags: ["deploy", "setup", "portainer", "ai_stack", "trading_lab", "sports_betting_lab", "jellyfin-favorites-publisher"]
 
     - name: Ensure homelab-bridge Docker network exists
       community.docker.docker_network:

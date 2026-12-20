@@ -7,6 +7,8 @@ sports_betting_lab_root_dir: "/mnt/ollama_storage/sports_betting_lab"
 sports_betting_lab_app_src_dir: "/mnt/ollama_storage/sports_betting_lab/app"
 sports_betting_lab_repo_url: "git@github.com:chadbartel/sports-betting-lab.git"
 sports_betting_lab_repo_version: "main"
+sports_betting_lab_deploy_key_path: "/root/.ssh/sports_betting_lab_deploy_key"
+sports_betting_lab_deploy_key: "{{ vault_sports_betting_github_deploy_key | default('') }}"
 sports_betting_lab_logs_dir: "/mnt/ollama_storage/sports_betting_lab/logs"
 
 sports_betting_lab_monolith_ip: "{{ monolith_ip | default('192.168.1.17') }}"
