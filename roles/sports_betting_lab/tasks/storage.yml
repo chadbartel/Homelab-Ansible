@@ -18,10 +18,13 @@
     - "{{ sports_betting_lab_compose_dir }}"
     - "{{ sports_betting_lab_root_dir }}"
 
-- name: Ensure Sports Betting Lab logs directory is writable by container UID 1000
+- name: Ensure Sports Betting Lab data and logs directories are writable by container UID 1000
   ansible.builtin.file:
-    path: "{{ sports_betting_lab_logs_dir }}"
+    path: "{{ item }}"
     state: directory
     owner: "1000"
     group: "1000"
     mode: "0755"
+  loop:
+    - "{{ sports_betting_lab_data_dir }}"
+    - "{{ sports_betting_lab_logs_dir }}"
