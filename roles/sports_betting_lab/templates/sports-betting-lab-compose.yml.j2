@@ -1,5 +1,5 @@
 # Isolated CPU-only Sports Betting Lab Docker Compose V2 stack on monolith
-# Connects over homelab-bridge to local Ollama (qwen3) and outbound-only to AWS DynamoDB.
+# Connects over homelab-bridge to local Ollama (qwen3) with isolated local SQLite storage (zero AWS calls).
 
 services:
   sports-betting-lab-app:
@@ -16,11 +16,10 @@ services:
       - {{ sports_betting_lab_monolith_ip }}
     environment:
       TZ: "{{ sports_betting_lab_timezone }}"
-      AWS_REGION: "{{ sports_betting_lab_aws_region }}"
-      AWS_DEFAULT_REGION: "{{ sports_betting_lab_aws_region }}"
-      AWS_ACCESS_KEY_ID: "{{ sports_betting_lab_aws_access_key_id }}"
-      AWS_SECRET_ACCESS_KEY: "{{ sports_betting_lab_aws_secret_access_key }}"
-      DYNAMODB_TABLE_NAME: "{{ sports_betting_lab_dynamodb_table_name }}"
+      REPOSITORY_BACKEND: "{{ sports_betting_lab_repository_backend }}"
+      SQLITE_DB_PATH: "{{ sports_betting_lab_sqlite_db_path }}"
+      GOOGLE_SHEETS_LOGGING_ENABLED: "{{ sports_betting_lab_google_sheets_logging_enabled }}"
+      AUTO_SEED_ON_EMPTY: "{{ sports_betting_lab_auto_seed_on_empty }}"
       SPORTS_BETTING_SEASON: "{{ sports_betting_lab_season }}"
       SENTIMENT_PROVIDER: "{{ sports_betting_lab_sentiment_provider }}"
       OLLAMA_BASE_URL: "{{ sports_betting_lab_ollama_base_url }}"
@@ -40,6 +39,7 @@ services:
       DASHBOARD_AUTH_USERNAME: "{{ sports_betting_lab_auth_username }}"
       DASHBOARD_AUTH_PASSWORD: "{{ sports_betting_lab_auth_password }}"
     volumes:
+      - "{{ sports_betting_lab_data_dir }}:/app/data"
       - "{{ sports_betting_lab_logs_dir }}:/app/logs"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ sports_betting_lab_app_port }}/health', timeout=3)\""]

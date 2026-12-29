@@ -9,6 +9,7 @@ sports_betting_lab_repo_url: "git@github.com:chadbartel/sports-betting-lab.git"
 sports_betting_lab_repo_version: "main"
 sports_betting_lab_deploy_key_path: "/root/.ssh/sports_betting_lab_deploy_key"
 sports_betting_lab_deploy_key: "{{ vault_sports_betting_github_deploy_key | default('') }}"
+sports_betting_lab_data_dir: "/mnt/ollama_storage/sports_betting_lab/data"
 sports_betting_lab_logs_dir: "/mnt/ollama_storage/sports_betting_lab/logs"
 
 sports_betting_lab_monolith_ip: "{{ monolith_ip | default('192.168.1.17') }}"
@@ -19,12 +20,12 @@ sports_betting_lab_app_container_name: "sports-betting-lab-app"
 sports_betting_lab_app_image: "sports-betting-lab-app:latest"
 sports_betting_lab_app_port: 8086
 
-# AWS outbound-only DynamoDB target (scoped homelab-sports-betting IAM user; keys in Vault)
-sports_betting_lab_aws_region: "us-west-2"
-sports_betting_lab_dynamodb_table_name: "sports-betting-lab"
+# Isolated local SQLite storage on 2 TB NVMe (independent of AWS DynamoDB & Google Sheets)
+sports_betting_lab_repository_backend: "sqlite"
+sports_betting_lab_sqlite_db_path: "/app/data/sports_betting_lab.db"
+sports_betting_lab_google_sheets_logging_enabled: "false"
+sports_betting_lab_auto_seed_on_empty: "true"
 sports_betting_lab_season: "2026"
-sports_betting_lab_aws_access_key_id: "{{ vault_sports_betting_aws_access_key_id | default('') }}"
-sports_betting_lab_aws_secret_access_key: "{{ vault_sports_betting_aws_secret_access_key | default('') }}"
 
 # Local Ollama GPU inference over homelab-bridge (reuses existing qwen3 model)
 sports_betting_lab_sentiment_provider: "ollama"
@@ -42,7 +43,7 @@ sports_betting_lab_min_edge_threshold: "0.03"
 sports_betting_lab_min_confidence: "0.55"
 sports_betting_lab_max_stake_pct: "0.05"
 
-# Embedded APScheduler (runs 15 min ahead of AWS Lambda deterministic failover)
+# Embedded APScheduler for isolated local monolith Ollama qwen3 paper-betting book
 sports_betting_lab_timezone: "America/New_York"
 sports_betting_lab_scheduler_enabled: "true"
 sports_betting_lab_scheduler_evaluate_cron: "45 15,17 * * *"
